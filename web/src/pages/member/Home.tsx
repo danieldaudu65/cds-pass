@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import { Avatar } from '../../components/Avatar';
 import { Icon, Page, Pill } from '../../components/ui';
 import { useMyDay } from '../../hooks/useMyDay';
+import { usePlatformRole } from '../../hooks/usePlatform';
+import { ModeSwitch } from '../../components/PlatformChrome';
 import { aheadOf, batchLabel } from '../../lib/rules';
 import { getPending } from '../../lib/offlineQueue';
 
@@ -13,6 +15,7 @@ function greeting() {
 
 export default function Home() {
   const { me, group, session, att, status, tag } = useMyDay();
+  const platformRole = usePlatformRole();
   const pending = getPending();
   const open = session?.status === 'open';
 
@@ -24,11 +27,14 @@ export default function Home() {
             <img src="/icon.svg" alt="" className="h-9 w-9 rounded-xl" />
             <span className="font-extrabold">CDS Pass</span>
           </div>
-          {me.role === 'exco' && (
-            <Link to="/exco" className="rounded-full bg-white/15 px-3 py-2 text-xs font-bold">
-              Exco mode →
-            </Link>
-          )}
+          <div className="flex items-center gap-2">
+            {me.role === 'exco' && !platformRole && (
+              <Link to="/exco" className="rounded-full bg-white/15 px-3 py-2 text-xs font-bold">
+                Exco mode →
+              </Link>
+            )}
+            <ModeSwitch />
+          </div>
         </div>
         <div className="mt-6 flex items-center gap-3">
           <Avatar src={me.photoURL} name={me.fullName} size={56} ring />
@@ -121,11 +127,17 @@ export default function Home() {
                 initial={{ scale: 0.6, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
                 transition={{ type: 'spring', stiffness: 220, damping: 16 }}
-                className="font-display text-[92px] font-extrabold leading-[0.95]"
+                className={`font-display text-[92px] font-extrabold leading-[0.95] ${status === 'expired' ? 'line-through opacity-50' : ''}`}
                 style={{ textShadow: '0 5px 0 rgba(0,0,0,.14)' }}
               >
                 {tag}
               </motion.p>
+              {status === 'expired' && <p className="mt-1 text-sm font-semibold text-green-mid">This tag has expired. New number at the next meeting.</p>}
+              {att.lateLane && status !== 'expired' && (
+                <p className="mt-2 rounded-xl bg-black/20 px-3 py-2 text-xs font-semibold">
+                  🐢 Late lane: you got a later number because of earlier attempts to cheat the queue. Talk to your main exco if this is a mistake.
+                </p>
+              )}
             </motion.div>
 
             <div className="grid grid-cols-2 gap-3">

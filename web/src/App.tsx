@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { Navigate, Outlet, Route, Routes } from 'react-router-dom';
 import { BottomNav } from './components/BottomNav';
 import { InstallGate } from './components/InstallGate';
+import { AlertsPrompt } from './components/AlertsPrompt';
 import { SideNav } from './components/SideNav';
 import { Toaster } from './components/Toaster';
 import { Spinner } from './components/ui';
@@ -21,11 +22,13 @@ import DuesAdmin from './pages/exco/DuesAdmin';
 import CallBatch from './pages/exco/CallBatch';
 import Dashboard from './pages/exco/Dashboard';
 import Door from './pages/exco/Door';
-import { AnnouncementBanner, MaintenanceScreen, ModeSwitch } from './components/PlatformChrome';
+import { AnnouncementBanner, MaintenanceScreen } from './components/PlatformChrome';
 // Admin mode is only for the CDS Pass team, so it loads separately (keeps the app small for everyone else).
 const Admin = lazy(() => import('./pages/admin/Admin'));
 import GiveNumber from './pages/exco/GiveNumber';
 import Messages from './pages/exco/Messages';
+import MarkPassed from './pages/exco/MarkPassed';
+import Security from './pages/exco/Security';
 import Members from './pages/exco/Members';
 import PrintCards from './pages/exco/PrintCards';
 import Settings from './pages/exco/Settings';
@@ -193,6 +196,8 @@ export default function App() {
           <Route path="settings" element={<Settings />} />
           <Route path="give-number" element={<GiveNumber />} />
           <Route path="messages" element={<Messages />} />
+          <Route path="passed" element={<MarkPassed />} />
+          <Route path="security" element={<Security />} />
         </Route>
         <Route path="/exco/cards" element={profile?.role === 'exco' ? <PrintCards /> : <Navigate to="/home" replace />} />
         <Route
@@ -212,7 +217,7 @@ export default function App() {
     <InstallGate>
       <Toaster />
       <AnnouncementBanner />
-      <ModeSwitch />
+      {user && profile && !lock ? <AlertsPrompt /> : null}
       <MaintenanceScreen>{routes}</MaintenanceScreen>
     </InstallGate>
   );

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import type { TagStatus } from '../lib/types';
 import { isTurn, tagLabel } from '../lib/rules';
 import { batchTurnToast } from '../lib/toast';
 import { useMe } from './useAuth';
@@ -12,7 +13,9 @@ export function useMyDay() {
   const att = useMyAttendee(me.groupId, me.uid);
 
   const turn = session?.status === 'open' && !!att && isTurn(att, session.batch);
-  const status: 'none' | 'waiting' | 'turn' | 'done' = !att ? 'none' : att.status === 'done' ? 'done' : turn ? 'turn' : 'waiting';
+  // A tag only lives as long as its meeting: once the exco closes the meeting, it expires.
+  const expired = !!att && session?.status === 'closed';
+  const status: TagStatus = !att ? 'none' : expired ? 'expired' : att.status === 'done' ? 'done' : turn ? 'turn' : 'waiting';
 
   // Buzz the phone the moment my batch is called (works whenever the site is open).
   const wasTurn = useRef(turn);

@@ -10,6 +10,7 @@ import { errorText } from '../../lib/firebase';
 import { naira } from '../../lib/money';
 import { toast } from '../../lib/toast';
 import { BarList, TrendChart } from './Charts';
+import { ModeSwitch } from '../../components/PlatformChrome';
 
 type Tab = 'overview' | 'groups' | 'controls' | 'message' | 'team';
 
@@ -337,6 +338,8 @@ function Info({ k, v }: { k: string; v: string }) {
 function Controls({ config, canEdit, onSaved }: { config: AdminConfig; canEdit: boolean; onSaved: () => void }) {
   const [banner, setBanner] = useState(config.banner ?? '');
   const [maintenance, setMaintenance] = useState(config.maintenance ?? '');
+  const [strikeLimit, setStrikeLimit] = useState(String(config.strikeLimit ?? 2));
+  const [lateLaneFrom, setLateLaneFrom] = useState(String(config.lateLaneFrom ?? 30));
   const [busy, setBusy] = useState('');
 
   async function save(key: string, patch: Parameters<typeof api.adminSetConfig>[0], done: string) {
@@ -373,6 +376,57 @@ function Controls({ config, canEdit, onSaved }: { config: AdminConfig; canEdit: 
           <span className="font-bold">Pause online payments</span>
           <span className="block text-xs text-muted">Members can still pay cash to excos.</span>
         </Checkbox>
+      </div>
+
+      <div className={`card space-y-3 ${config.tightSecurity ? 'ring-2 ring-green' : ''}`}>
+        <div className="flex items-center justify-between gap-2">
+          <p className="font-bold">🔒 Tight security</p>
+          <Pill tone={config.tightSecurity ? 'green' : 'muted'}>{config.tightSecurity ? 'ON' : 'OFF'}</Pill>
+        </div>
+        <Checkbox
+          checked={!!config.tightSecurity}
+          onChange={(v) =>
+            canEdit &&
+            (!v || confirm('Turn ON tight security for every CDS group?\n\nOne phone = one check-in per meeting, and each account gets linked to its phone.')) &&
+            save('tight', { tightSecurity: v }, v ? 'Tight security is ON' : 'Tight security is OFF')
+          }
+          className="rounded-2xl bg-paper p-3 text-sm"
+        >
+          <span className="font-bold">Turn on tight security</span>
+          <span className="block text-xs text-muted">Stops people scanning in their friends with their own phone.</span>
+        </Checkbox>
+        <ul className="space-y-1.5 rounded-2xl bg-green-light/60 p-3 text-xs text-ink">
+          <li>📱 <b>One phone = one check-in per meeting.</b> A phone that already got a number can't scan in another account that day.</li>
+          <li>🔗 <b>One account = one phone.</b> An account is linked to the first phone it scans with. A new phone needs the main exco's OK.</li>
+          <li>⚠️ <b>Strikes.</b> Each blocked try is a strike for both people (max one a day). Main exco can clear strikes.</li>
+          <li>🐢 <b>Late lane.</b> Too many strikes = they can't get an early number, even if they come first.</li>
+          <li>🧑‍💼 Excos can still check people in with a printed card or “Give a number”.</li>
+        </ul>
+        <div className="grid grid-cols-2 gap-2">
+          <Field
+            label="Strikes before late lane"
+            inputMode="numeric"
+            value={strikeLimit}
+            onChange={(e) => setStrikeLimit(e.target.value.replace(/\D/g, '').slice(0, 2))}
+          />
+          <Field
+            label="Late lane starts at No."
+            inputMode="numeric"
+            value={lateLaneFrom}
+            onChange={(e) => setLateLaneFrom(e.target.value.replace(/\D/g, '').slice(0, 3))}
+          />
+        </div>
+        <p className="text-xs text-muted">
+          Now: after <b>{config.strikeLimit ?? 2}</b> strike{(config.strikeLimit ?? 2) === 1 ? '' : 's'}, a person's number will be <b>No. {config.lateLaneFrom ?? 30}</b> or later.
+        </p>
+        <Button
+          variant="outline"
+          disabled={!canEdit || (Number(strikeLimit) === (config.strikeLimit ?? 2) && Number(lateLaneFrom) === (config.lateLaneFrom ?? 30))}
+          loading={busy === 'strikes'}
+          onClick={() => save('strikes', { strikeLimit: Number(strikeLimit), lateLaneFrom: Number(lateLaneFrom) }, 'Security settings saved')}
+        >
+          Save these numbers
+        </Button>
       </div>
 
       <div className="card space-y-3">
@@ -630,10 +684,11 @@ export default function Admin() {
             <button
               onClick={() => load(true)}
               disabled={loading}
-              className="mr-24 h-9 shrink-0 rounded-full bg-white/15 px-3 text-xs font-bold disabled:opacity-50 lg:mr-28"
+              className="ml-auto h-9 shrink-0 rounded-full bg-white/15 px-3 text-xs font-bold disabled:opacity-50"
             >
               {loading ? 'Loading…' : 'Refresh'}
             </button>
+            <ModeSwitch />
           </div>
           <div className="mt-4 flex gap-1 overflow-x-auto rounded-2xl bg-white/10 p-1">
             {tabs.map((t) => (

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import { ModeSwitch } from './PlatformChrome';
 import { Icon } from './ui';
 
 export function ExcoHeader({ title, sub, children }: { title: string; sub?: string; children?: ReactNode }) {
@@ -12,6 +13,7 @@ export function ExcoHeader({ title, sub, children }: { title: string; sub?: stri
           {sub && <p className="truncate text-xs font-semibold text-green-mid">{sub}</p>}
         </div>
         <div className="flex gap-2">
+          <ModeSwitch />
           <Link to="/home" aria-label="My own tag" className="grid h-11 w-11 place-items-center rounded-full bg-white/10">
             <Icon name="tag" size={20} />
           </Link>

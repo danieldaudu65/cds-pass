@@ -67,7 +67,7 @@ export default function MyTag() {
           <QRCodeCanvas value={memberQR(me.uid)} size={600} level="M" fgColor="#03301A" marginSize={0} />
         </div>
 
-        <div className="mx-auto grid w-full max-w-[340px] grid-cols-2 gap-3">
+        {status !== 'expired' && <div className="mx-auto grid w-full max-w-[340px] grid-cols-2 gap-3">
           <Button loading={busy === 'share'} onClick={onShare}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <circle cx="18" cy="5" r="3" />
@@ -83,7 +83,7 @@ export default function MyTag() {
             </svg>
             Save image
           </Button>
-        </div>
+        </div>}
 
         {att && session?.status !== 'closed' ? (
           <motion.div className="grid grid-cols-2 gap-3">
@@ -105,7 +105,9 @@ export default function MyTag() {
         ) : att ? (
           <div className="card text-center">
             <p className="font-extrabold">Today's meeting has ended</p>
-            <p className="mt-1 text-sm text-muted">Your attendance record is saved. Check back when your exco opens another meeting.</p>
+            <p className="mt-1 text-sm text-muted">
+              This tag has expired and can't be used again. Your attendance is saved. You'll get a new number at the next meeting.
+            </p>
           </div>
         ) : (
           <Link to="/scan" className="block rounded-2xl bg-green py-4 text-center font-bold text-white">

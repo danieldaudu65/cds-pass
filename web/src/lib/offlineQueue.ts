@@ -1,4 +1,5 @@
 import { api } from './api';
+import { getDeviceId } from './device';
 import { errorText } from './firebase';
 import { toast } from './toast';
 
@@ -49,7 +50,7 @@ export async function flushPending(): Promise<void> {
   if (!p || flushing || !navigator.onLine) return;
   flushing = true;
   try {
-    const r = await api.checkIn(p);
+    const r = await api.checkIn({ ...p, deviceId: getDeviceId() });
     clearPending();
     toast(`Checked in · No. ${r.number}`, 'success', 'Your saved scan has been sent.');
   } catch (e) {

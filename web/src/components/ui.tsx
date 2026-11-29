@@ -1,6 +1,7 @@
 import { AnimatePresence, motion, type HTMLMotionProps } from 'framer-motion';
 import { forwardRef, useEffect, useId, useMemo, useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { ModeSwitch } from './PlatformChrome';
 
 type Variant = 'primary' | 'outline' | 'ghost' | 'danger' | 'light' | 'gold';
 
@@ -120,6 +121,7 @@ export function TopBar({ title, back, right, sub }: { title: string; back?: stri
           {sub ? <p className="truncate text-xs font-medium text-green-mid">{sub}</p> : null}
         </div>
         {right}
+        <ModeSwitch />
       </div>
     </header>
   );

@@ -3,10 +3,10 @@ import { useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { useAppStatus, usePlatformRole } from '../hooks/usePlatform';
-import { Icon } from './ui';
 
 /**
- * Floating mode switch for the CDS Pass admin team: 👤 User · 🧑‍💼 Exco · 🛡️ Admin.
+ * Mode switch for the CDS Pass admin team (👤 User · 🧑‍💼 Exco · 🛡️ Admin).
+ * Sits inside the green header on every screen (top-right), so it never covers buttons.
  * Invisible to everyone else.
  */
 export function ModeSwitch() {
@@ -26,37 +26,42 @@ export function ModeSwitch() {
   const now = modes.find((m) => m.id === current) ?? modes[0];
 
   return (
-    <div className="fixed right-3 top-[max(env(safe-area-inset-top),12px)] z-50 lg:right-6">
+    <div className="relative z-30 shrink-0">
       <button
         onClick={() => setOpen((o) => !o)}
-        className="flex h-9 items-center gap-1.5 rounded-full bg-gold px-3 text-xs font-extrabold text-[#3d2e00] shadow-lift"
-        aria-label="Switch mode"
+        className="grid h-11 w-11 place-items-center rounded-full bg-gold text-lg shadow-card ring-2 ring-white/30"
+        aria-label={`Switch mode (now ${now.label})`}
+        aria-expanded={open}
       >
-        <span>{now.icon}</span> {now.label} <Icon name="chevron" size={14} />
+        {now.icon}
       </button>
       <AnimatePresence>
         {open && (
-          <motion.div
-            initial={{ opacity: 0, y: -6, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -6, scale: 0.96 }}
-            className="absolute right-0 mt-2 w-44 overflow-hidden rounded-2xl border border-line bg-card p-1.5 shadow-lift"
-          >
-            {modes.map((m) => (
-              <button
-                key={m.id}
-                onClick={() => {
-                  setOpen(false);
-                  nav(m.to);
-                }}
-                className={`flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm font-bold ${
-                  m.id === current ? 'bg-green text-white' : 'text-ink hover:bg-green-light'
-                }`}
-              >
-                <span>{m.icon}</span> {m.label} mode
-              </button>
-            ))}
-          </motion.div>
+          <>
+            <button aria-hidden tabIndex={-1} className="fixed inset-0 z-0 cursor-default" onClick={() => setOpen(false)} />
+            <motion.div
+              initial={{ opacity: 0, y: -6, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -6, scale: 0.96 }}
+              className="absolute right-0 top-full z-10 mt-2 w-48 overflow-hidden rounded-2xl border border-line bg-card p-1.5 text-ink shadow-lift"
+            >
+              <p className="px-3 pb-1 pt-1.5 text-[11px] font-bold text-muted">Switch view</p>
+              {modes.map((m) => (
+                <button
+                  key={m.id}
+                  onClick={() => {
+                    setOpen(false);
+                    nav(m.to);
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm font-bold ${
+                    m.id === current ? 'bg-green text-white' : 'text-ink hover:bg-green-light'
+                  }`}
+                >
+                  <span>{m.icon}</span> {m.label} view
+                </button>
+              ))}
+            </motion.div>
+          </>
         )}
       </AnimatePresence>
     </div>

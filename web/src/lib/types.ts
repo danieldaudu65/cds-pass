@@ -100,6 +100,10 @@ export interface Attendee {
   doneAt?: Timestamp;
   doneBy?: string;
   doneByName?: string;
+  /** Marked passed in a batch ("Mark passed" / "first N"). */
+  doneBulk?: boolean;
+  /** Tight security: got a later number because of cheat strikes. */
+  lateLane?: boolean;
   fullName: string;
   stateCode: string;
   photoURL: string | null;
@@ -152,3 +156,6 @@ export interface Membership {
   createdAt?: Timestamp;
   approvedAt?: Timestamp;
 }
+
+/** What a member's tag shows. 'expired' = the meeting it belonged to has been closed. */
+export type TagStatus = 'none' | 'waiting' | 'turn' | 'done' | 'expired';

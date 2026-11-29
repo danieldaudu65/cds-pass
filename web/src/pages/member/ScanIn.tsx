@@ -5,7 +5,7 @@ import { QRScan } from '../../components/QRScan';
 import { Button, ErrorBox, Icon, Page, TopBar } from '../../components/ui';
 import { useMyDay } from '../../hooks/useMyDay';
 import { api } from '../../lib/api';
-import { getPosition } from '../../lib/device';
+import { getDeviceId, getPosition } from '../../lib/device';
 import { errorText } from '../../lib/firebase';
 import { savePending } from '../../lib/offlineQueue';
 import { parseQR } from '../../lib/rules';
@@ -20,6 +20,24 @@ export default function ScanIn() {
   const [error, setError] = useState('');
   /** Set when the server refuses because dues are not paid: shows the red "pay first" screen. */
   const [unpaid, setUnpaid] = useState('');
+  /** Tight security refused the scan: 'locked' = account is on another phone, 'shared' = phone already used today. */
+  const [blocked, setBlocked] = useState<{ kind: 'locked' | 'shared'; text: string } | null>(null);
+  const [requesting, setRequesting] = useState(false);
+  const [requested, setRequested] = useState(false);
+
+  async function askNewPhone() {
+    setRequesting(true);
+    try {
+      const r = await api.requestPhoneChange({ deviceId: getDeviceId() });
+      setRequested(true);
+      toast(r.already ? 'This phone is already approved' : 'Request sent', 'success', r.already ? 'Scan the door code again.' : 'Your main exco will approve it. You will get an alert.');
+      if (r.already) setBlocked(null);
+    } catch (e) {
+      toast('Could not send the request', 'error', errorText(e));
+    } finally {
+      setRequesting(false);
+    }
+  }
 
   async function send(c: string, gid?: string) {
     if (busy) return;
@@ -28,7 +46,7 @@ export default function ScanIn() {
     setBusy(true);
     const scannedAt = Date.now();
     const pos = group?.venue ? await getPosition() : null;
-    const payload = { code: c, gid, ...(pos ?? {}) };
+    const payload = { code: c, gid, ...(pos ?? {}), deviceId: getDeviceId() };
 
     if (!navigator.onLine) {
       savePending({ ...payload, scannedAt });
@@ -39,7 +57,13 @@ export default function ScanIn() {
     try {
       const r = await api.checkIn(payload);
       navigator.vibrate?.([80, 60, 80]);
-      toast(r.already ? `You're already No. ${r.number}` : `You're No. ${r.number}`, 'success', 'Sit down. We will buzz you when your batch is called.');
+      toast(
+        r.already ? `You're already No. ${r.number}` : `You're No. ${r.number}`,
+        r.lateLane ? 'info' : 'success',
+        r.lateLane
+          ? 'You got a later number because of earlier attempts to cheat the queue. Talk to your main exco if this is a mistake.'
+          : 'Sit down. We will buzz you when your batch is called.',
+      );
       nav('/tag');
     } catch (e) {
       const msg = errorText(e);
@@ -47,6 +71,12 @@ export default function ScanIn() {
         savePending({ ...payload, scannedAt });
         toast('Scan saved', 'info', "We'll send it when your connection is back.");
         nav('/home');
+      } else if (/^Phone locked/i.test(msg)) {
+        navigator.vibrate?.([200, 100, 200]);
+        setBlocked({ kind: 'locked', text: msg.replace(/^Phone locked:\s*/i, '') });
+      } else if (/^Phone already used/i.test(msg)) {
+        navigator.vibrate?.([200, 100, 200, 100, 200]);
+        setBlocked({ kind: 'shared', text: msg.replace(/^Phone already used:\s*/i, '') });
       } else if (/^Dues not paid/i.test(msg)) {
         navigator.vibrate?.([200, 100, 200]);
         setUnpaid(msg.replace(/^Dues not paid:\s*/i, ''));
@@ -62,6 +92,48 @@ export default function ScanIn() {
     const q = parseQR(text);
     if (q?.type === 'door') void send(q.code, q.gid);
     else setError('That is not a CDS Pass door code. Scan the code on the exco’s screen.');
+  }
+
+  if (blocked) {
+    return (
+      <>
+        <TopBar title="Scan in" back="/home" />
+        <Page className="space-y-4">
+          <motion.div
+            initial={{ scale: 0.9, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            className="rounded-[30px] bg-bad p-6 text-center text-white shadow-lift"
+          >
+            <span className="mx-auto grid h-16 w-16 place-items-center rounded-2xl bg-white/15 text-3xl">{blocked.kind === 'locked' ? '📱' : '🚫'}</span>
+            <p className="mt-4 font-display text-2xl font-extrabold">
+              {blocked.kind === 'locked' ? 'This is not your usual phone' : 'This phone has been used today'}
+            </p>
+            <p className="mt-2 text-sm text-white/90">{blocked.text}</p>
+            <p className="mt-3 text-xs font-semibold text-white/80">No number has been given.</p>
+          </motion.div>
+          {blocked.kind === 'locked' ? (
+            requested ? (
+              <div className="card text-sm">
+                <p className="font-bold">Request sent ✓</p>
+                <p className="text-muted">Your main exco will approve your new phone. When you get the alert, scan the door code again.</p>
+              </div>
+            ) : (
+              <Button variant="gold" loading={requesting} onClick={askNewPhone}>
+                I changed my phone
+              </Button>
+            )
+          ) : (
+            <div className="card text-sm">
+              <p className="font-bold">Each person scans with their own phone</p>
+              <p className="text-muted">If your phone is off or dead, go to the main exco at the door with your NYSC ID card. They can give you a number.</p>
+            </div>
+          )}
+          <Button variant="outline" onClick={() => setBlocked(null)}>
+            Back
+          </Button>
+        </Page>
+      </>
+    );
   }
 
   if (unpaid) {

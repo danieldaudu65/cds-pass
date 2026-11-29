@@ -2,6 +2,7 @@ import { motion, useMotionValue, useSpring, useTransform } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { memberQR } from '../lib/rules';
+import type { TagStatus } from '../lib/types';
 import { Avatar } from './Avatar';
 
 interface Props {
@@ -12,7 +13,7 @@ interface Props {
   groupName?: string;
   /** "14", "P2", or null when not checked in today */
   tag: string | null;
-  status: 'none' | 'waiting' | 'turn' | 'done';
+  status: TagStatus;
 }
 
 /**
@@ -65,7 +66,9 @@ export function TagCard3D({ uid, name, stateCode, photoURL, groupName, tag, stat
     waiting: { text: 'Waiting for your batch', cls: 'bg-khaki text-green-deep' },
     turn: { text: "It's your turn — go now", cls: 'theme-light bg-white text-green' },
     done: { text: 'Thumbprinted ✓', cls: 'theme-light bg-white text-green' },
+    expired: { text: 'Expired · meeting ended', cls: 'bg-black/30 text-white' },
   }[status];
+  const expired = status === 'expired';
 
   return (
     <div className="mx-auto w-full max-w-[340px] [perspective:1200px]">
@@ -90,7 +93,9 @@ export function TagCard3D({ uid, name, stateCode, photoURL, groupName, tag, stat
         >
         {/* FRONT */}
         <div
-          className="absolute inset-0 overflow-hidden rounded-[28px] bg-gradient-to-br from-green via-green to-green-dark p-6 text-white shadow-lift [backface-visibility:hidden]"
+          className={`absolute inset-0 overflow-hidden rounded-[28px] bg-gradient-to-br p-6 text-white shadow-lift [backface-visibility:hidden] ${
+            expired ? 'from-[#5b6b62] via-[#4d5c54] to-[#3b4842] grayscale-[0.4]' : 'from-green via-green to-green-dark'
+          }`}
           style={{ transform: 'translateZ(1px)' }}
         >
           <div className="grid-bg absolute inset-0 opacity-60" />
@@ -115,12 +120,18 @@ export function TagCard3D({ uid, name, stateCode, photoURL, groupName, tag, stat
             <div className="flex flex-1 flex-col items-center justify-center" style={{ transform: 'translateZ(60px)' }}>
               <span className="text-xs font-bold tracking-[0.3em] text-green-mid">YOUR NUMBER</span>
               <span
-                className="text-[110px] font-extrabold leading-none"
-                style={{ textShadow: '0 2px 0 #075a30, 0 4px 0 #064726, 0 6px 0 #053d20, 0 14px 30px rgba(0,0,0,.35)' }}
+                className={`text-[110px] font-extrabold leading-none ${expired ? 'line-through decoration-[6px] opacity-50' : ''}`}
+                style={{ textShadow: expired ? 'none' : '0 2px 0 #075a30, 0 4px 0 #064726, 0 6px 0 #053d20, 0 14px 30px rgba(0,0,0,.35)' }}
               >
                 {tag ?? '—'}
               </span>
+              {expired && (
+                <span className="mt-2 -rotate-6 rounded-lg border-[3px] border-white/80 px-3 py-0.5 text-lg font-extrabold tracking-[0.25em]">EXPIRED</span>
+              )}
             </div>
+
+            {/* Live clock: a screenshot or an old saved tag shows a frozen time, so it is easy to spot. */}
+            <LiveStamp dim={expired} />
 
             <div className={`rounded-2xl px-4 py-3 text-center text-sm font-extrabold ${statusUi.cls}`}>{statusUi.text}</div>
             <p className="mt-2 text-center text-[11px] font-semibold text-green-mid">Tap to show QR</p>
@@ -132,10 +143,16 @@ export function TagCard3D({ uid, name, stateCode, photoURL, groupName, tag, stat
           className="theme-light absolute inset-0 flex flex-col items-center justify-center gap-4 rounded-[28px] bg-white p-6 shadow-lift [backface-visibility:hidden]"
           style={{ transform: 'rotateY(180deg) translateZ(1px)' }}
         >
-          <span className="text-sm font-extrabold tracking-widest text-green">SHOW THIS TO THE EXCO</span>
-          <div className="rounded-3xl bg-white p-3 ring-4 ring-green-light">
-            <QRCodeSVG value={memberQR(uid)} size={220} level="M" fgColor="#03301A" />
-          </div>
+          <span className="text-sm font-extrabold tracking-widest text-green">{expired ? 'THIS TAG HAS EXPIRED' : 'SHOW THIS TO THE EXCO'}</span>
+          {expired ? (
+            <div className="grid h-[244px] w-[244px] place-items-center rounded-3xl bg-paper p-6 text-center text-sm font-semibold text-muted">
+              The meeting for this tag has ended. You'll get a new number at the next meeting.
+            </div>
+          ) : (
+            <div className="rounded-3xl bg-white p-3 ring-4 ring-green-light">
+              <QRCodeSVG value={memberQR(uid)} size={220} level="M" fgColor="#03301A" />
+            </div>
+          )}
           <div className="text-center">
             <p className="text-3xl font-extrabold text-green">{tag ?? '—'}</p>
             <p className="text-sm font-semibold text-muted">
@@ -145,6 +162,30 @@ export function TagCard3D({ uid, name, stateCode, photoURL, groupName, tag, stat
         </div>
         </motion.div>
       </motion.div>
+    </div>
+  );
+}
+
+/** Today's date and a ticking clock with a pulsing dot. */
+function LiveStamp({ dim }: { dim: boolean }) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    if (dim) return;
+    const t = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(t);
+  }, [dim]);
+  const day = now.toLocaleDateString('en-NG', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Africa/Lagos' });
+  const time = now.toLocaleTimeString('en-NG', { hour: 'numeric', minute: '2-digit', second: '2-digit', timeZone: 'Africa/Lagos' });
+  return (
+    <div className="mb-2 flex items-center justify-center gap-2 text-xs font-bold text-green-mid">
+      {!dim && (
+        <span className="relative flex h-2 w-2">
+          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-gold opacity-75" />
+          <span className="relative inline-flex h-2 w-2 rounded-full bg-gold" />
+        </span>
+      )}
+      <span>{day}</span>
+      {!dim && <span className="tabular-nums">· {time}</span>}
     </div>
   );
 }

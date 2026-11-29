@@ -25,3 +25,31 @@ export function getPosition(timeoutMs = 8000): Promise<{ lat: number; lng: numbe
     );
   });
 }
+
+const DEVICE_KEY = 'cdspass:deviceId';
+let memoryId = '';
+
+/**
+ * A random ID for this phone, made the first time CDS Pass opens and kept on the phone.
+ * Used by "Tight security" (one phone = one check-in per meeting). It is not linked to the
+ * phone's real hardware and contains nothing personal.
+ */
+export function getDeviceId(): string {
+  try {
+    const saved = localStorage.getItem(DEVICE_KEY);
+    if (saved && /^[A-Za-z0-9-]{16,64}$/.test(saved)) return saved;
+  } catch {
+    /* storage blocked — fall back to memory */
+  }
+  if (!memoryId) {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes); // works on every phone browser, even without randomUUID
+    memoryId = Array.from(bytes, (b: number) => b.toString(16).padStart(2, '0')).join('');
+  }
+  try {
+    localStorage.setItem(DEVICE_KEY, memoryId);
+  } catch {
+    /* ignore */
+  }
+  return memoryId;
+}

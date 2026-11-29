@@ -1,3 +1,4 @@
+import type { TagStatus } from './types';
 /**
  * Draws the member's tag as a PNG (1080 × 1350, WhatsApp/Instagram friendly)
  * and shares it, or downloads it where sharing files isn't supported.
@@ -7,7 +8,7 @@ export interface TagImageInput {
   stateCode: string;
   groupName?: string;
   tag: string | null;
-  status: 'none' | 'waiting' | 'turn' | 'done';
+  status: TagStatus;
   photoURL: string | null;
   /** A <canvas> that already has the member's QR code drawn on it. */
   qrCanvas: HTMLCanvasElement | null;
@@ -124,6 +125,7 @@ export async function drawTag(input: TagImageInput): Promise<Blob> {
     waiting: 'Waiting for my batch',
     turn: "It's my turn ✓",
     done: 'Thumbprinted ✓',
+    expired: 'Expired · meeting ended',
   }[input.status];
   g.font = `800 34px ${FONT}`;
   const sw = g.measureText(statusText).width + 80;

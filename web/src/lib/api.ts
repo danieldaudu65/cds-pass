@@ -34,8 +34,8 @@ export const api = {
   endSession: callable<Record<string, never>, { ok: true }>('endSession'),
   getDoorCode: callable<Record<string, never>, { code: string; gid: string; sessionId: string; epoch?: number; expiresAt: number }>('getDoorCode'),
   checkIn: callable<
-    { code: string; gid?: string; lat?: number; lng?: number; scannedAt?: number },
-    { number: number; already: boolean; sessionId: string }
+    { code: string; gid?: string; lat?: number; lng?: number; scannedAt?: number; deviceId?: string },
+    { number: number; already: boolean; sessionId: string; lateLane?: boolean }
   >('checkIn'),
   lookupMember: callable<Who, { member: PublicMember; attendee: Attendee | null }>('lookupMember'),
   excoCheckIn: callable<Who & { method: 'card' | 'manual' }, { number: number; already: boolean; member: PublicMember }>('excoCheckIn'),
@@ -54,11 +54,25 @@ export const api = {
     }
   >('listGroupMessages'),
   // ---- platform / admin mode
-  appStatus: callable<Record<string, never>, { banner: string | null; maintenance: string | null; signupsPaused: boolean; paymentsPaused: boolean }>('appStatus'),
+  appStatus: callable<
+    Record<string, never>,
+    { banner: string | null; maintenance: string | null; signupsPaused: boolean; paymentsPaused: boolean; tightSecurity?: boolean }
+  >('appStatus'),
   adminWhoAmI: callable<Record<string, never>, { role: PlatformRole | null }>('adminWhoAmI'),
   adminOverview: callable<{ refresh?: boolean }, AdminOverview>('adminOverview'),
   adminGetConfig: callable<Record<string, never>, AdminConfig>('adminGetConfig'),
-  adminSetConfig: callable<Partial<{ signupsPaused: boolean; paymentsPaused: boolean; maintenance: string | null; banner: string | null }>, { ok: true }>('adminSetConfig'),
+  adminSetConfig: callable<
+    Partial<{
+      signupsPaused: boolean;
+      paymentsPaused: boolean;
+      maintenance: string | null;
+      banner: string | null;
+      tightSecurity: boolean;
+      strikeLimit: number;
+      lateLaneFrom: number;
+    }>,
+    { ok: true }
+  >('adminSetConfig'),
   adminSetGroupPaused: callable<{ gid: string; paused: boolean }, { ok: true }>('adminSetGroupPaused'),
   adminBroadcast: callable<
     { title: string; body: string; audience: 'everyone' | 'excos'; gids: string[]; link: string },
@@ -74,6 +88,15 @@ export const api = {
   testNotification: callable<Record<string, never>, { sent: number; registered: number; members: number }>('testNotification'),
   tableCheck: callable<Who, TableCheckResponse>('tableCheck'),
   markDone: callable<Who, { ok: true }>('markDone'),
+  markPassedBulk: callable<{ uids?: string[]; firstN?: number }, { ok: true; count: number; marked: string[] }>('markPassedBulk'),
+  undoPassedBulk: callable<{ uids: string[] }, { ok: true; count: number }>('undoPassedBulk'),
+
+  // tight security
+  requestPhoneChange: callable<{ deviceId: string }, { ok: true; already: boolean }>('requestPhoneChange'),
+  securityOverview: callable<Record<string, never>, SecurityOverview>('securityOverview'),
+  resolvePhoneChange: callable<{ uid: string; approve: boolean }, { ok: true }>('resolvePhoneChange'),
+  clearStrikes: callable<{ uid: string }, { ok: true }>('clearStrikes'),
+  unlockPhone: callable<Who, { ok: true }>('unlockPhone'),
 
   // dues
   listBanks: callable<Record<string, never>, { name: string; code: string }[]>('listBanks'),
@@ -89,6 +112,23 @@ export const api = {
 };
 
 export type PlatformRole = 'owner' | 'admin' | 'viewer';
+
+export interface SecurityOverview {
+  tightSecurity: boolean;
+  strikeLimit: number;
+  lateLaneFrom: number;
+  isMain: boolean;
+  requests: { uid: string; fullName: string; stateCode: string; photoURL: string | null; at: number | null }[];
+  flagged: {
+    uid: string;
+    fullName: string;
+    stateCode: string;
+    photoURL: string | null;
+    strikes: number;
+    lateLane: boolean;
+    history: { at: number; reason: string }[];
+  }[];
+}
 
 export interface AdminGroupRow {
   id: string;
@@ -151,6 +191,9 @@ export interface AdminConfig {
   paymentsPaused: boolean;
   maintenance: string | null;
   banner: string | null;
+  tightSecurity: boolean;
+  strikeLimit: number;
+  lateLaneFrom: number;
   team: { stateCode: string; role: 'admin' | 'viewer' }[];
   owner: string | null;
 }

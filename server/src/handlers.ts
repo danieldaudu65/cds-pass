@@ -14,7 +14,7 @@ import { getFirestore, FieldPath, FieldValue, Timestamp } from 'firebase-admin/f
 import { getAuth } from 'firebase-admin/auth';
 import { getMessaging } from 'firebase-admin/messaging';
 import { mongoCollection, mongoConfigured } from './mongo';
-import { createHmac, randomBytes, randomInt } from 'crypto';
+import { createHash, createHmac, randomBytes, randomInt } from 'crypto';
 import {
   Batch,
   distanceM,
@@ -378,6 +378,9 @@ async function admit(
 ) {
   const u = await getMembership(gid, uid);
   if (!u || u.status !== 'approved') throw fail('failed-precondition', 'This member is not approved yet.');
+  // Tight security: people with too many cheat strikes can't get an early number (the "late lane").
+  const sec = securitySettings(await platformConfig());
+  const late = sec.tightSecurity && Number(u.strikes ?? 0) >= sec.strikeLimit;
   // Already in today's queue? Then they keep their number, paid or not.
   const existing = await attendeeRef(gid, sid, uid).get();
   if (!existing.exists) {
@@ -395,8 +398,34 @@ async function admit(
     }
     if (a.exists) return { number: a.data()!.number as number, already: true };
 
-    const number = (c.data()?.nextNumber ?? s.data()!.nextNumber ?? 1) as number;
-    tx.set(cRef, { nextNumber: number + 1, nextPriority: c.data()?.nextPriority ?? s.data()!.nextPriority ?? 1 }, { merge: true });
+    const cd = c.data() ?? {};
+    // Numbers already promised to late-lane people; normal arrivals skip over them.
+    let reserved = ((cd.reserved ?? []) as number[]).slice();
+    let next = (cd.nextNumber ?? s.data()!.nextNumber ?? 1) as number;
+    let number = next;
+    let lateLane = false;
+    if (late) {
+      number = Math.max(next, Number(cd.nextLate ?? 0), sec.lateLaneFrom);
+      while (reserved.includes(number)) number++;
+      lateLane = number > next;
+    }
+    if (lateLane) {
+      reserved.push(number);
+    } else {
+      next = number + 1;
+      while (reserved.includes(next)) next++;
+    }
+    reserved = reserved.filter((r) => r >= next).sort((a, b) => a - b);
+    tx.set(
+      cRef,
+      {
+        nextNumber: next,
+        nextPriority: cd.nextPriority ?? s.data()!.nextPriority ?? 1,
+        reserved,
+        ...(late ? { nextLate: number + 1 } : {}),
+      },
+      { merge: true },
+    );
     if (Object.hasOwn(s.data()!, 'nextNumber') || Object.hasOwn(s.data()!, 'nextPriority')) {
       tx.update(sRef, { nextNumber: FieldValue.delete(), nextPriority: FieldValue.delete() });
     }
@@ -413,8 +442,9 @@ async function admit(
       fullName: u.fullName,
       stateCode: u.stateCode,
       photoURL: u.photoURL ?? null,
+      lateLane,
     });
-    return { number, already: false };
+    return { number, already: false, lateLane };
   });
 }
 
@@ -969,7 +999,9 @@ export const checkIn = onCall(async (req: CallableRequest) => {
     }
   }
 
+  const guard = await securityCheck(gid, sid, uid, req.data?.deviceId);
   const r = await admit(gid, sid, uid, offline ? 'offline' : 'self', uid, at);
+  if (guard) await rememberDevice(gid, sid, uid, guard);
   return { ...r, sessionId: sid };
 });
 
@@ -1057,7 +1089,8 @@ export const callNext = onCall(async (req: CallableRequest) => {
       b = { kind: 'priority', seq };
     } else {
       const from = (d.lastTo as number) + 1;
-      if (from > ((c.data()?.nextNumber ?? d.nextNumber ?? 1) as number) - 1) {
+      const highest = Math.max(((c.data()?.nextNumber ?? d.nextNumber ?? 1) as number) - 1, ...((c.data()?.reserved ?? []) as number[]));
+      if (from > highest) {
         throw fail('failed-precondition', `Nobody has checked in beyond No. ${from - 1} yet.`);
       }
       b = { kind: 'regular', seq, from, to: from + size - 1 };
@@ -1181,6 +1214,9 @@ export const tableCheck = onCall(async (req: CallableRequest) => {
   const [s, a] = await Promise.all([sessionRef(e.gid, sid).get(), attendeeRef(e.gid, sid, uid).get()]);
   const batch = (s.data()?.batch ?? null) as Batch | null;
   const member = publicMember(uid, user);
+  if (!s.exists || s.data()!.status !== 'open') {
+    throw fail('failed-precondition', "Today's meeting is closed, so tags from it can't be used any more.");
+  }
 
   if (!a.exists) {
     await log(e.gid, e.uid, 'table_refused', { target: uid, reason: 'not_checked_in' });
@@ -1209,6 +1245,7 @@ export const markDone = onCall(async (req: CallableRequest) => {
     const sRef = sessionRef(e.gid, sid);
     const aRef = attendeeRef(e.gid, sid, uid);
     const [s, a] = await Promise.all([tx.get(sRef), tx.get(aRef)]);
+    if (!s.exists || s.data()!.status !== 'open') throw fail('failed-precondition', "Today's meeting is closed.");
     if (!a.exists) throw fail('failed-precondition', 'This person has not checked in today.');
     const att = a.data()!;
     if (att.status === 'done') throw fail('already-exists', 'Already thumbprinted today.');
@@ -1219,6 +1256,73 @@ export const markDone = onCall(async (req: CallableRequest) => {
   });
   await log(e.gid, e.uid, 'thumbprinted', { target: uid, stateCode: user.stateCode });
   return { ok: true };
+});
+
+/**
+ * Batch "Passed": after a group has thumbprinted, an exco ticks several people (uids) or types
+ * "first N" (everyone numbered 1…N) and marks them all done in one go.
+ */
+export const markPassedBulk = onCall(async (req: CallableRequest) => {
+  const e = await exco(req);
+  const sid = lagosDate();
+  const s = await sessionRef(e.gid, sid).get();
+  if (!s.exists || s.data()!.status !== 'open') throw fail('failed-precondition', "Open today's CDS meeting first.");
+  const waiting = await db.collection(`groups/${e.gid}/sessions/${sid}/attendees`).where('status', '==', 'waiting').get();
+
+  let targets: FirebaseFirestore.QueryDocumentSnapshot[];
+  let label: string;
+  if (req.data?.firstN != null) {
+    const n = Math.round(Number(req.data.firstN));
+    if (!Number.isFinite(n) || n < 1 || n > 2000) throw fail('invalid-argument', 'Type a number like 20.');
+    targets = waiting.docs.filter((d) => Number(d.data().number) <= n);
+    label = `No. 1 – ${n}`;
+    if (!targets.length) throw fail('failed-precondition', `Everyone from No. 1 to ${n} is already marked passed.`);
+  } else {
+    const uids = new Set<string>(Array.isArray(req.data?.uids) ? req.data.uids.filter((x: unknown) => typeof x === 'string').slice(0, 1000) : []);
+    if (!uids.size) throw fail('invalid-argument', 'Tick at least one person.');
+    targets = waiting.docs.filter((d) => uids.has(d.id));
+    label = `${targets.length} selected`;
+    if (!targets.length) throw fail('failed-precondition', 'Those people are already marked passed.');
+  }
+
+  for (let i = 0; i < targets.length; i += 400) {
+    const b = db.batch();
+    for (const d of targets.slice(i, i + 400)) {
+      b.update(d.ref, { status: 'done', doneAt: FieldValue.serverTimestamp(), doneBy: e.uid, doneByName: e.name, doneBulk: true });
+    }
+    await b.commit();
+  }
+  await log(e.gid, e.uid, 'bulk_passed', { label, count: targets.length });
+  return { ok: true, count: targets.length, marked: targets.map((d) => d.id) };
+});
+
+/** Undo a batch "Passed" (same exco, within 10 minutes). */
+export const undoPassedBulk = onCall(async (req: CallableRequest) => {
+  const e = await exco(req);
+  const sid = lagosDate();
+  const uids: string[] = Array.isArray(req.data?.uids) ? req.data.uids.filter((x: unknown) => typeof x === 'string').slice(0, 1000) : [];
+  if (!uids.length) throw fail('invalid-argument', 'Nothing to undo.');
+  const snaps = await db.getAll(...uids.map((u) => attendeeRef(e.gid, sid, u)));
+  const cutoff = Date.now() - 10 * 60_000;
+  const back = snaps.filter((d) => {
+    const a = d.data();
+    return a && a.status === 'done' && a.doneBy === e.uid && (a.doneAt?.toMillis?.() ?? 0) >= cutoff;
+  });
+  for (let i = 0; i < back.length; i += 400) {
+    const b = db.batch();
+    for (const d of back.slice(i, i + 400)) {
+      b.update(d.ref, {
+        status: 'waiting',
+        doneAt: FieldValue.delete(),
+        doneBy: FieldValue.delete(),
+        doneByName: FieldValue.delete(),
+        doneBulk: FieldValue.delete(),
+      });
+    }
+    await b.commit();
+  }
+  await log(e.gid, e.uid, 'bulk_passed_undone', { count: back.length });
+  return { ok: true, count: back.length };
 });
 
 
@@ -1651,6 +1755,12 @@ interface PlatformConfig {
   maintenance?: string | null;
   banner?: string | null;
   team?: Record<string, 'admin' | 'viewer'>;
+  /** Tight security: one phone = one check-in per meeting, one account = one phone, strikes + late lane. */
+  tightSecurity?: boolean;
+  /** Cheat attempts allowed before someone goes into the late lane (default 2). */
+  strikeLimit?: number;
+  /** People in the late lane can't get a number lower than this (default 30). */
+  lateLaneFrom?: number;
 }
 
 const platformRef = () => db.doc('platform/config');
@@ -1702,10 +1812,202 @@ async function assertGroupActive(gid: string) {
   if (g?.paused) throw fail('failed-precondition', 'This CDS group is paused on CDS Pass. Please contact your main exco.');
 }
 
+/* ======================================================================================
+ * TIGHT SECURITY (switch in Admin → Controls)
+ * --------------------------------------------------------------------------------------
+ * Each phone makes up a random ID the first time it opens CDS Pass and sends it when scanning in.
+ * While tight security is ON:
+ *  1. One phone = one check-in per meeting. Using your phone to scan in a friend's account is blocked.
+ *  2. One account = one phone. The account is linked to the first phone it scans in with; a new phone
+ *     needs the main exco's OK ("I changed my phone").
+ *  3. Every blocked "same phone" attempt is a strike (max one per day). At `strikeLimit` strikes the
+ *     person is in the late lane: their number is never lower than `lateLaneFrom`. Main exco can clear.
+ * Exco check-ins (printed card, "Give a number") skip the phone checks: the exco is vouching for them.
+ * ====================================================================================== */
+
+function securitySettings(c: PlatformConfig) {
+  return { tightSecurity: !!c.tightSecurity, strikeLimit: c.strikeLimit ?? 2, lateLaneFrom: c.lateLaneFrom ?? 30 };
+}
+
+/** The phone's random ID, hashed (we never store the raw ID). */
+function deviceHash(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !/^[A-Za-z0-9-]{16,64}$/.test(raw.trim())) return null;
+  return createHash('sha256').update(`cdspass:${raw.trim()}`).digest('hex').slice(0, 32);
+}
+
+const meetingDeviceRef = (gid: string, sid: string, hash: string) => db.doc(`groups/${gid}/sessions/${sid}/devices/${hash}`);
+const phoneRequestRef = (gid: string, uid: string) => db.doc(`groups/${gid}/phoneRequests/${uid}`);
+
+/** Adds a strike (at most one per person per day). Returns their strike count. */
+async function addStrike(gid: string, uid: string, reason: string): Promise<number> {
+  const today = lagosDate();
+  return db.runTransaction(async (tx) => {
+    const ref = membershipRef(gid, uid);
+    const m = (await tx.get(ref)).data();
+    if (!m) return 0;
+    if (m.lastStrikeDay === today) return Number(m.strikes ?? 0);
+    const strikes = Number(m.strikes ?? 0) + 1;
+    const strikeLog = [...((m.strikeLog ?? []) as unknown[]), { at: Date.now(), day: today, reason }].slice(-10);
+    tx.set(ref, { strikes, lastStrikeDay: today, strikeLog }, { merge: true });
+    return strikes;
+  });
+}
+
+interface Guard {
+  hash: string;
+  bound: boolean;
+  fullName: string;
+}
+
+/** Runs before a member's own scan. Returns null when tight security is off. */
+async function securityCheck(gid: string, sid: string, uid: string, rawDevice: unknown): Promise<Guard | null> {
+  if (!(await platformConfig()).tightSecurity) return null;
+  const hash = deviceHash(rawDevice);
+  if (!hash) {
+    throw fail('failed-precondition', 'Please update CDS Pass: close the app completely, open it again, then scan.');
+  }
+  const [att, dev, me] = await Promise.all([attendeeRef(gid, sid, uid).get(), meetingDeviceRef(gid, sid, hash).get(), userRef(uid).get()]);
+  const u = me.data() ?? {};
+  const fullName = String(u.fullName ?? 'A member');
+  if (att.exists) return { hash, bound: !!u.boundDevice, fullName }; // already has a number: just show it
+
+  const owner = dev.data()?.uid as string | undefined;
+  if (owner && owner !== uid) {
+    const ownerName = String(dev.data()?.fullName ?? 'another member');
+    await Promise.all([
+      addStrike(gid, uid, `Tried to check in with a phone ${ownerName} already used today`),
+      addStrike(gid, owner, `Their phone was used to try to check in ${fullName}`),
+    ]);
+    await log(gid, uid, 'security_blocked', { reason: 'shared_phone', target: owner });
+    throw fail(
+      'permission-denied',
+      'Phone already used: this phone has already checked someone in today. Everyone must scan with their own phone. This attempt has been recorded.',
+    );
+  }
+
+  if (u.boundDevice && u.boundDevice !== hash) {
+    await log(gid, uid, 'security_blocked', { reason: 'other_phone' });
+    throw fail(
+      'permission-denied',
+      'Phone locked: your account is linked to a different phone. If you changed your phone, tap "I changed my phone" and your main exco will approve it.',
+    );
+  }
+  return { hash, bound: !!u.boundDevice, fullName };
+}
+
+/** After a successful scan: this phone is used up for today, and the account is linked to it. */
+async function rememberDevice(gid: string, sid: string, uid: string, g: Guard) {
+  const b = db.batch();
+  b.set(meetingDeviceRef(gid, sid, g.hash), { uid, fullName: g.fullName, at: FieldValue.serverTimestamp() }, { merge: true });
+  if (!g.bound) b.update(userRef(uid), { boundDevice: g.hash, boundAt: FieldValue.serverTimestamp() });
+  await b.commit();
+}
+
+/** Member on a new phone asks the main exco to move their account to it. */
+export const requestPhoneChange = onCall(async (req: CallableRequest) => {
+  const { uid, gid } = approvedMember(req);
+  const hash = deviceHash(req.data?.deviceId);
+  if (!hash) throw fail('invalid-argument', 'Please update CDS Pass, then try again.');
+  const u = (await userRef(uid).get()).data();
+  if (!u) throw fail('not-found', 'Account not found.');
+  if (!u.boundDevice || u.boundDevice === hash) return { ok: true, already: true };
+  await phoneRequestRef(gid, uid).set({
+    uid,
+    fullName: u.fullName,
+    stateCode: u.stateCode,
+    photoURL: u.photoURL ?? null,
+    deviceHash: hash,
+    at: FieldValue.serverTimestamp(),
+  });
+  const g = (await groupRef(gid).get()).data();
+  const main = (g?.mainExcoUid ?? g?.createdBy) as string | undefined;
+  if (main) await notify([main], 'New phone request', `${u.fullName} changed their phone and needs your OK.`, '/exco/security', 'security');
+  await log(gid, uid, 'phone_change_requested');
+  return { ok: true, already: false };
+});
+
+/** Exco: phone requests + members with strikes. Only the main exco can act on them. */
+export const securityOverview = onCall(async (req: CallableRequest) => {
+  const e = await exco(req);
+  const [g, reqs, members] = await Promise.all([
+    groupRef(e.gid).get(),
+    db.collection(`groups/${e.gid}/phoneRequests`).get(),
+    groupMembers(e.gid),
+  ]);
+  const cfg = securitySettings(await platformConfig());
+  const gd = g.data() ?? {};
+  return {
+    ...cfg,
+    isMain: (gd.mainExcoUid ?? gd.createdBy) === e.uid,
+    requests: reqs.docs.map((d) => {
+      const r = d.data();
+      return { uid: d.id, fullName: r.fullName, stateCode: r.stateCode, photoURL: r.photoURL ?? null, at: r.at?.toMillis?.() ?? null };
+    }),
+    flagged: members
+      .filter((m) => Number(m.strikes ?? 0) > 0)
+      .map((m) => ({
+        uid: m.uid,
+        fullName: m.fullName,
+        stateCode: m.stateCode,
+        photoURL: m.photoURL ?? null,
+        strikes: Number(m.strikes),
+        lateLane: Number(m.strikes) >= cfg.strikeLimit,
+        history: ((m.strikeLog ?? []) as { at: number; reason: string }[]).slice().reverse(),
+      }))
+      .sort((a, b) => b.strikes - a.strikes),
+  };
+});
+
+export const resolvePhoneChange = onCall(async (req: CallableRequest) => {
+  const e = await mainExco(req);
+  const uid = String(req.data?.uid ?? '');
+  const approve = req.data?.approve === true;
+  const r = (await phoneRequestRef(e.gid, uid).get()).data();
+  if (!r) throw fail('not-found', 'That request is no longer there.');
+  if (approve) await userRef(uid).update({ boundDevice: r.deviceHash, boundAt: FieldValue.serverTimestamp() });
+  await phoneRequestRef(e.gid, uid).delete();
+  await notify(
+    [uid],
+    approve ? 'New phone approved' : 'New phone not approved',
+    approve ? 'Your account now works on your new phone. You can scan in.' : 'Your main exco did not approve the new phone. Please talk to them.',
+    '/home',
+    'security',
+  );
+  await log(e.gid, e.uid, approve ? 'phone_change_approved' : 'phone_change_declined', { target: uid, stateCode: r.stateCode });
+  return { ok: true };
+});
+
+/** Main exco: forgive someone (e.g. their phone really died and they used a friend's). */
+export const clearStrikes = onCall(async (req: CallableRequest) => {
+  const e = await mainExco(req);
+  const uid = String(req.data?.uid ?? '');
+  const m = await getMembership(e.gid, uid);
+  if (!m) throw fail('not-found', 'This person is not in your CDS group.');
+  await membershipRef(e.gid, uid).set({ strikes: 0, strikeLog: [], lastStrikeDay: FieldValue.delete() }, { merge: true });
+  await log(e.gid, e.uid, 'strikes_cleared', { target: uid, stateCode: m.stateCode });
+  return { ok: true };
+});
+
+/** Main exco: unlink an account from its phone (next scan links it to whatever phone they use). */
+export const unlockPhone = onCall(async (req: CallableRequest) => {
+  const e = await mainExco(req);
+  const { uid, user } = await findMember(e.gid, req.data);
+  await userRef(uid).update({ boundDevice: FieldValue.delete(), boundAt: FieldValue.delete() });
+  await phoneRequestRef(e.gid, uid).delete();
+  await log(e.gid, e.uid, 'phone_unlocked', { target: uid, stateCode: user.stateCode });
+  return { ok: true };
+});
+
 /** Public: banner + maintenance message (no login needed). */
 export const appStatus = onCall(async () => {
   const c = await platformConfig();
-  return { banner: c.banner ?? null, maintenance: c.maintenance ?? null, signupsPaused: !!c.signupsPaused, paymentsPaused: !!c.paymentsPaused };
+  return {
+    banner: c.banner ?? null,
+    maintenance: c.maintenance ?? null,
+    signupsPaused: !!c.signupsPaused,
+    paymentsPaused: !!c.paymentsPaused,
+    tightSecurity: !!c.tightSecurity,
+  };
 });
 
 /** Tells the app whether this login is on the admin team (shows the mode switch). */
@@ -1910,6 +2212,7 @@ export const adminGetConfig = onCall(async (req: CallableRequest) => {
     paymentsPaused: !!c.paymentsPaused,
     maintenance: c.maintenance ?? null,
     banner: c.banner ?? null,
+    ...securitySettings(c),
     team: me.role === 'owner' ? Object.entries(c.team ?? {}).map(([stateCode, role]) => ({ stateCode, role })) : [],
     owner: normalizeStateCode(process.env.PLATFORM_ADMIN_STATE_CODE),
   };
@@ -1921,6 +2224,17 @@ export const adminSetConfig = onCall(async (req: CallableRequest) => {
   const patch: Record<string, unknown> = {};
   if (typeof d.signupsPaused === 'boolean') patch.signupsPaused = d.signupsPaused;
   if (typeof d.paymentsPaused === 'boolean') patch.paymentsPaused = d.paymentsPaused;
+  if (typeof d.tightSecurity === 'boolean') patch.tightSecurity = d.tightSecurity;
+  if (d.strikeLimit != null) {
+    const n = Math.round(Number(d.strikeLimit));
+    if (!Number.isFinite(n) || n < 1 || n > 10) throw fail('invalid-argument', 'Strikes must be between 1 and 10.');
+    patch.strikeLimit = n;
+  }
+  if (d.lateLaneFrom != null) {
+    const n = Math.round(Number(d.lateLaneFrom));
+    if (!Number.isFinite(n) || n < 2 || n > 500) throw fail('invalid-argument', 'The late-lane number must be between 2 and 500.');
+    patch.lateLaneFrom = n;
+  }
   for (const k of ['maintenance', 'banner'] as const) {
     if (k in d) patch[k] = typeof d[k] === 'string' && d[k].trim() ? text(d[k], k === 'banner' ? 'Banner' : 'Maintenance message', 3, 200) : null;
   }
