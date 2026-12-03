@@ -42,6 +42,9 @@ export const api = {
   setPriority: callable<Who, { ok: true; pNumber: number }>('setPriority'),
   callNext: callable<{ mode: 'priority' | 'next' }, { ok: true; batch: Batch; notified: number; inBatch: number }>('callNext'),
   giveNextNumber: callable<Who, { number: number; already: boolean; member: PublicMember }>('giveNextNumber'),
+  setStartNumber: callable<{ from: number }, { ok: true; from: number; paperUpTo: number }>('setStartNumber'),
+  givePaperNumber: callable<Who & { number: number; move?: boolean }, { number: number; already: boolean; was: number | null; member: PublicMember }>('givePaperNumber'),
+  removePaperNumber: callable<{ uid: string }, { ok: true; number: number }>('removePaperNumber'),
   sendGroupMessage: callable<
     { title: string; body: string; audience: 'all' | 'unpaid' | 'pending' | 'excos'; link: string },
     { ok: true; recipients: number; delivered: number; left: number }
@@ -80,6 +83,10 @@ export const api = {
   >('adminBroadcast'),
   adminGroupMembers: callable<{ gid: string }, { members: AdminMemberRow[] }>('adminGroupMembers'),
   adminSetTeamMember: callable<{ stateCode: string; role: 'admin' | 'viewer' | null }, { ok: true }>('adminSetTeamMember'),
+  adminDbStatus: callable<Record<string, never>, AdminDbStatus>('adminDbStatus'),
+  adminDbSetMode: callable<{ mode: 'firestore' | 'mongo' }, { ok: true; mode: string; copiedBack: number; skipped: number }>('adminDbSetMode'),
+  adminDbFullCopy: callable<Record<string, never>, { ok: true; running: boolean }>('adminDbFullCopy'),
+  adminDbCopyBack: callable<Record<string, never>, { ok: true; applied: number; skipped: number; remaining: number }>('adminDbCopyBack'),
   joinAnotherGroup: callable<{ joinCode: string }, { ok: true; gid: string; groupName: string; status: string; role: string }>('joinAnotherGroup'),
   switchGroup: callable<{ gid: string }, { ok: true; gid: string; groupName: string; role: string; status: string }>('switchGroup'),
   leaveGroup: callable<{ gid: string }, { ok: true }>('leaveGroup'),
@@ -197,6 +204,33 @@ export interface AdminConfig {
   team: { stateCode: string; role: 'admin' | 'viewer' }[];
   owner: string | null;
 }
+
+/** Firestore ⇄ MongoDB switch for the admin pages (server: dbMode.ts). */
+export type AdminDbStatus =
+  | { mongoConfigured: false }
+  | {
+      mongoConfigured: true;
+      mode: 'firestore' | 'mongo';
+      auto: boolean;
+      reason: string | null;
+      sinceMs: number | null;
+      retryAtMs: number | null;
+      by: string | null;
+      nextResetMs: number;
+      pending: number;
+      copy: {
+        docs: number;
+        lastFullCopyMs: number | null;
+        lastFullCopyDocs: number | null;
+        lastFullCopyError: string | null;
+        fullCopyRunning: boolean;
+        fullCopyProgress: number | null;
+        liveCopied: number;
+        liveFailed: number;
+        liveLastError: string | null;
+      };
+      lastCopyBack: { atMs: number | null; applied: number; skipped: number; remaining: number; error: string | null } | null;
+    };
 
 export interface GroupStats {
   generatedAt: number;

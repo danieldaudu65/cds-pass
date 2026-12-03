@@ -87,6 +87,8 @@ export interface Session {
   batch: Batch | null;
   /** Goes up when the main exco gives a number by hand; the door screen fetches a new code. */
   doorEpoch?: number;
+  /** Meeting started on paper: numbers 1 … paperUpTo are for the paper list; the app starts at paperUpTo + 1. */
+  paperUpTo?: number;
 }
 
 export interface Attendee {
@@ -95,7 +97,10 @@ export interface Attendee {
   priority: boolean;
   pNumber: number | null;
   status: 'waiting' | 'done';
-  method: 'self' | 'offline' | 'card' | 'manual';
+  /** 'paper': entered by an exco from the paper list (meeting started on paper). */
+  method: 'self' | 'offline' | 'card' | 'manual' | 'paper';
+  /** Paper list: the number they had from the app before an exco moved them to their paper number. */
+  movedFrom?: number;
   checkedInAt?: Timestamp;
   doneAt?: Timestamp;
   doneBy?: string;

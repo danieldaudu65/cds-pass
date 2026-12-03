@@ -14,6 +14,7 @@ import { getFirestore, FieldPath, FieldValue, Timestamp } from 'firebase-admin/f
 import { getAuth } from 'firebase-admin/auth';
 import { getMessaging } from 'firebase-admin/messaging';
 import { mongoCollection, mongoConfigured } from './mongo';
+import { copyBack, dbStatus, routedDb, startBackfill, switchToFirestore, switchToMongo } from './dbMode';
 import { createHash, createHmac, randomBytes, randomInt } from 'crypto';
 import {
   Batch,
@@ -29,7 +30,8 @@ import {
 initAdmin();
 setGlobalOptions({});
 
-const db = getFirestore();
+// Normally Firestore. Admin actions run on the MongoDB copy while switched over (see dbMode.ts).
+const db = routedDb(getFirestore());
 const auth = getAuth();
 
 const WINDOW_MS = 30_000; // door code lifetime
@@ -1041,6 +1043,130 @@ export const giveNextNumber = onCall(async (req: CallableRequest) => {
     await notify([uid], `Your number is ${r.number}`, `${e.name} checked you in at the door. Your number is ${r.number}.`, '/tag', 'checkin');
   }
   return { ...r, member: publicMember(uid, user) };
+});
+
+/* ---------- Paper list: the meeting started on paper before the app ---------- */
+
+/**
+ * Any exco: numbers from the app start at `from` (e.g. 20), so 1 … from-1 are kept for people who
+ * already wrote their names on the paper list. Can only move forward, never below a number the app gave.
+ */
+export const setStartNumber = onCall(async (req: CallableRequest) => {
+  const e = await exco(req);
+  const from = Math.round(Number(req.data?.from));
+  if (!Number.isFinite(from) || from < 2 || from > 5000) throw fail('invalid-argument', 'Enter a number from 2 to 5000.');
+  const sid = lagosDate();
+  const was = await db.runTransaction(async (tx) => {
+    const sRef = sessionRef(e.gid, sid);
+    const cRef = sessionCounterRef(e.gid, sid);
+    const [s, c] = await Promise.all([tx.get(sRef), tx.get(cRef)]);
+    if (!s.exists || s.data()!.status !== 'open') throw fail('failed-precondition', "Open today's CDS meeting first.");
+    const cd = c.data() ?? {};
+    const next = (cd.nextNumber ?? s.data()!.nextNumber ?? 1) as number;
+    if (from < next) {
+      throw fail('failed-precondition', `The app has already given numbers up to ${next - 1}. Start from ${next} or higher.`);
+    }
+    tx.set(
+      cRef,
+      {
+        nextNumber: from,
+        nextPriority: cd.nextPriority ?? s.data()!.nextPriority ?? 1,
+        reserved: ((cd.reserved ?? []) as number[]).filter((r) => r >= from),
+      },
+      { merge: true },
+    );
+    tx.update(sRef, {
+      paperUpTo: from - 1,
+      paperSetBy: e.uid,
+      ...(Object.hasOwn(s.data()!, 'nextNumber') ? { nextNumber: FieldValue.delete() } : {}),
+      ...(Object.hasOwn(s.data()!, 'nextPriority') ? { nextPriority: FieldValue.delete() } : {}),
+    });
+    return next;
+  });
+  await log(e.gid, e.uid, 'start_number_set', { from, was });
+  return { ok: true, from, paperUpTo: from - 1 };
+});
+
+/**
+ * Any exco: gives a member the number they wrote on the paper list (1 … paperUpTo).
+ * If they already got a later number by scanning in, `move: true` changes it to their paper number.
+ */
+export const givePaperNumber = onCall(async (req: CallableRequest) => {
+  const e = await exco(req);
+  const number = Number(req.data?.number);
+  const move = req.data?.move === true;
+  const { uid, user } = await findMember(e.gid, req.data);
+  if (user.status !== 'approved') throw fail('failed-precondition', 'This member is not approved yet.');
+  const sid = lagosDate();
+  const existing = await attendeeRef(e.gid, sid, uid).get();
+  if (!existing.exists) {
+    await assertGroupActive(e.gid);
+    await assertDuesPaid(e.gid, uid, user.fullName, true);
+  }
+  const result = await db.runTransaction(async (tx) => {
+    const sRef = sessionRef(e.gid, sid);
+    const aRef = attendeeRef(e.gid, sid, uid);
+    const takenQ = db.collection(`groups/${e.gid}/sessions/${sid}/attendees`).where('number', '==', number).limit(1);
+    const [s, a, taken] = await Promise.all([tx.get(sRef), tx.get(aRef), tx.get(takenQ)]);
+    if (!s.exists || s.data()!.status !== 'open') throw fail('failed-precondition', "Open today's CDS meeting first.");
+    const paperUpTo = Number(s.data()!.paperUpTo ?? 0);
+    if (!paperUpTo) throw fail('failed-precondition', 'First set where the app numbers start (e.g. 20).');
+    if (!Number.isInteger(number) || number < 1 || number > paperUpTo) {
+      throw fail('invalid-argument', `Paper list numbers are 1 to ${paperUpTo}.`);
+    }
+    const other = taken.docs.find((d) => d.id !== uid);
+    if (other) throw fail('already-exists', `No. ${number} is already given to ${other.data().fullName}.`);
+    const before = a.data();
+    if (before) {
+      if (before.number === number) return { number, already: true, was: number };
+      if (before.status === 'done') throw fail('failed-precondition', `${user.fullName} has already been thumbprinted with No. ${before.number}.`);
+      if (before.priority) throw fail('failed-precondition', `${user.fullName} has a priority tag (P${before.pNumber}); leave their number as it is.`);
+      if (!move) throw fail('already-exists', `${user.fullName} already has No. ${before.number}. Tap “Change to No. ${number}” to move them.`);
+      tx.update(aRef, { number, method: 'paper', by: e.uid, movedFrom: before.number, lateLane: false });
+      return { number, already: false, was: before.number as number };
+    }
+    tx.set(aRef, {
+      uid,
+      number,
+      priority: false,
+      pNumber: null,
+      status: 'waiting',
+      method: 'paper',
+      by: e.uid,
+      checkedInAt: Timestamp.now(),
+      syncedAt: FieldValue.serverTimestamp(),
+      fullName: user.fullName,
+      stateCode: user.stateCode,
+      photoURL: user.photoURL ?? null,
+      lateLane: false,
+    });
+    return { number, already: false, was: null as number | null };
+  });
+  if (!result.already) {
+    await log(e.gid, e.uid, 'paper_number', { target: uid, stateCode: user.stateCode, number, movedFrom: result.was });
+    await notify([uid], `Your number is ${number}`, `${e.name} entered you from the paper list. Your number is ${number}.`, '/tag', 'checkin');
+  }
+  return { ...result, member: publicMember(uid, user) };
+});
+
+/** Any exco: takes back a paper-list number given by mistake (only while the person is still waiting). */
+export const removePaperNumber = onCall(async (req: CallableRequest) => {
+  const e = await exco(req);
+  const uid = String(req.data?.uid ?? '');
+  if (!uid) throw fail('invalid-argument', 'Choose the person.');
+  const sid = lagosDate();
+  const removed = await db.runTransaction(async (tx) => {
+    const aRef = attendeeRef(e.gid, sid, uid);
+    const a = await tx.get(aRef);
+    const d = a.data();
+    if (!d) throw fail('not-found', 'This person has no number today.');
+    if (d.method !== 'paper') throw fail('failed-precondition', 'Only numbers from the paper list can be removed here.');
+    if (d.status !== 'waiting') throw fail('failed-precondition', 'Already thumbprinted; this number can’t be removed.');
+    tx.delete(aRef);
+    return { number: d.number as number, stateCode: d.stateCode as string };
+  });
+  await log(e.gid, e.uid, 'paper_number_removed', { target: uid, stateCode: removed.stateCode, number: removed.number });
+  return { ok: true, number: removed.number };
 });
 
 /** Pregnant and nursing mothers get a priority tag (P1, P2 …). The reason is never stored. */
@@ -2300,6 +2426,53 @@ export const adminSetTeamMember = onCall(async (req: CallableRequest) => {
   configCache = null;
   console.log(`[platform] ${me.stateCode} set team ${sc} = ${role}`);
   return { ok: true };
+});
+
+/* ---------- database: Firestore ⇄ MongoDB (see dbMode.ts) ---------- */
+
+export const adminDbStatus = onCall(async (req: CallableRequest) => {
+  await platformMember(req, 'viewer');
+  return dbStatus();
+});
+
+export const adminDbSetMode = onCall(async (req: CallableRequest) => {
+  const me = await platformMember(req, 'admin');
+  const mode = req.data?.mode;
+  let copiedBack = 0;
+  let skipped = 0;
+  if (mode === 'mongo') {
+    const s = await dbStatus();
+    if (!s.mongoConfigured) throw fail('failed-precondition', 'MongoDB is not set up on the server (MONGODB_URI).');
+    if (!s.copy.docs) throw fail('failed-precondition', 'The MongoDB copy is empty. Tap “Copy everything now” first.');
+    await switchToMongo({ auto: false, reason: `Switched by ${me.stateCode}`, by: me.stateCode });
+  } else if (mode === 'firestore') {
+    const r = await switchToFirestore(me.stateCode);
+    copiedBack = r.applied;
+    skipped = r.skipped;
+  } else {
+    throw fail('invalid-argument', 'Choose Firestore or MongoDB.');
+  }
+  configCache = null;
+  overviewCache = null;
+  console.log(`[platform] ${me.stateCode} switched the admin database to ${mode}`);
+  return { ok: true, mode, copiedBack, skipped };
+});
+
+/** Reads every Firestore document once (1 read each) to refresh the MongoDB copy. Runs in the background. */
+export const adminDbFullCopy = onCall(async (req: CallableRequest) => {
+  const me = await platformMember(req, 'admin');
+  const s = await startBackfill(me.stateCode);
+  return { ok: true, running: s.running };
+});
+
+/** Copies admin changes made on MongoDB back into Firestore now (also happens when switching back). */
+export const adminDbCopyBack = onCall(async (req: CallableRequest) => {
+  await platformMember(req, 'admin');
+  const r = await copyBack();
+  configCache = null;
+  overviewCache = null;
+  if (r.error) throw fail('unavailable', `Copied ${r.applied} back; ${r.remaining} still waiting. Firestore said: ${r.error}`);
+  return { ok: true, applied: r.applied, skipped: r.skipped, remaining: r.remaining };
 });
 
 /* ======================================================================================

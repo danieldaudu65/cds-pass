@@ -26,6 +26,7 @@ import { AnnouncementBanner, MaintenanceScreen } from './components/PlatformChro
 // Admin mode is only for the CDS Pass team, so it loads separately (keeps the app small for everyone else).
 const Admin = lazy(() => import('./pages/admin/Admin'));
 import GiveNumber from './pages/exco/GiveNumber';
+import PaperList from './pages/exco/PaperList';
 import Messages from './pages/exco/Messages';
 import MarkPassed from './pages/exco/MarkPassed';
 import Security from './pages/exco/Security';
@@ -195,6 +196,7 @@ export default function App() {
           <Route path="dues" element={<DuesAdmin />} />
           <Route path="settings" element={<Settings />} />
           <Route path="give-number" element={<GiveNumber />} />
+          <Route path="paper" element={<PaperList />} />
           <Route path="messages" element={<Messages />} />
           <Route path="passed" element={<MarkPassed />} />
           <Route path="security" element={<Security />} />

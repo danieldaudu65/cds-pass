@@ -76,6 +76,13 @@ export default function Dashboard() {
               { to: '/exco/members', icon: 'users', t: 'Members', d: pendingCount ? `${pendingCount} to approve` : 'All approved', tone: 'gold' },
               { to: '/exco/passed', icon: 'check', t: 'Mark passed', d: stats.waiting ? `${stats.waiting} still waiting` : 'Tick many at once', tone: 'light' },
               { to: '/exco/security', icon: 'settings', t: 'Security', d: 'New phones · flagged', tone: 'gold' },
+              {
+                to: '/exco/paper',
+                icon: 'grid',
+                t: 'Paper list',
+                d: session?.paperUpTo ? `App starts at No. ${session.paperUpTo + 1}` : 'Started on paper?',
+                tone: 'light',
+              },
             ].map((c, i) => (
               <motion.div key={c.to} initial={{ y: 14, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ delay: i * 0.06 }}>
                 <Link
@@ -174,7 +181,7 @@ export default function Dashboard() {
                       a.fullName,
                       a.stateCode,
                       time(a.checkedInAt),
-                      a.method === 'manual' ? 'Given by main exco' : a.method === 'card' ? 'Printed card' : a.method === 'offline' ? 'Scan (offline)' : 'Scan',
+                      a.method === 'manual' ? 'Given by main exco' : a.method === 'paper' ? 'Paper list' : a.method === 'card' ? 'Printed card' : a.method === 'offline' ? 'Scan (offline)' : 'Scan',
                       a.priority ? 'Yes' : '',
                       a.status === 'done' ? 'Yes' : 'No',
                       time(a.doneAt),
@@ -198,7 +205,7 @@ export default function Dashboard() {
                     <p className="truncate text-sm font-bold">{a.fullName}</p>
                     <p className="text-xs text-muted">
                       {a.stateCode} · {a.checkedInAt?.toDate().toLocaleTimeString('en-NG', { hour: 'numeric', minute: '2-digit' })}
-                      {a.method === 'manual' ? ' · manual' : a.method === 'card' ? ' · card' : ''}
+                      {a.method === 'manual' ? ' · manual' : a.method === 'paper' ? ' · paper list' : a.method === 'card' ? ' · card' : ''}
                       {a.lateLane ? ' · 🐢 late lane' : ''}
                     </p>
                   </div>

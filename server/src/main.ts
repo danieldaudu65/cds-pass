@@ -10,6 +10,7 @@ import express, { type Request, type Response } from 'express';
 import { getAuth } from 'firebase-admin/auth';
 import { HttpsError, type Callable, type RawEndpoint } from './compat';
 import * as handlers from './handlers';
+import { backfillIfEmpty, getMode, inMongo, isQuotaError, maybeAutoReturn, reportQuota, startDbTimers } from './dbMode';
 import { uploadRouter } from './upload';
 
 const app = express();
@@ -83,6 +84,24 @@ app.get('/cron/reminders', async (req: Request, res: Response) => {
   }
 });
 
+/**
+ * Firestore ⇄ MongoDB timer check (also runs every 5 minutes while the server is awake).
+ * cron-job.org can call it every 30 minutes so the switch-back happens even after Render was asleep:
+ *   GET /cron/db-check?key=<CRON_SECRET>
+ */
+app.get('/cron/db-check', async (req: Request, res: Response) => {
+  const secret = process.env.CRON_SECRET;
+  if (!secret || req.query.key !== secret) {
+    res.status(403).json({ error: 'forbidden' });
+    return;
+  }
+  await maybeAutoReturn();
+  const m = await getMode(true);
+  res.json({ mode: m.mode, auto: m.auto, retryAt: m.retryAt });
+});
+
+const LIMIT_MESSAGE = 'CDS Pass has reached its database limit for today. Please try again in a few hours.';
+
 const actions = handlers as unknown as Record<string, Callable | RawEndpoint | undefined>;
 
 app.post('/api/:name', async (req: Request, res: Response) => {
@@ -104,26 +123,54 @@ app.post('/api/:name', async (req: Request, res: Response) => {
     }
   }
 
+  // Admin pages run on the MongoDB copy while Firestore is switched off for them (dbMode.ts).
+  const name = req.params.name;
+  const isAdmin = name.startsWith('admin');
+  const by = (auth?.token?.email as string | undefined)?.split('@')[0] ?? 'admin';
+  let onMongo = isAdmin && (await getMode()).mode === 'mongo';
+  if (isAdmin && onMongo) void maybeAutoReturn();
+
   // Maintenance mode (switched on in Admin mode): only the admin team can use the app meanwhile.
   try {
-    const blocked = await handlers.maintenanceGate(req.params.name, auth?.token?.email as string | undefined);
+    const gate = () => handlers.maintenanceGate(name, auth?.token?.email as string | undefined);
+    const blocked = onMongo ? await inMongo(gate, by) : await gate();
     if (blocked) {
       res.status(503).json({ error: { status: 'unavailable', message: blocked } });
       return;
     }
   } catch (e) {
-    console.error('[maintenance check]', e);
+    if (isQuotaError(e)) await reportQuota(`maintenance check (${name})`);
+    else console.error('[maintenance check]', e);
   }
 
+  const call = () => fn.handler({ data: req.body?.data ?? {}, auth, rawRequest: req });
   try {
-    const result = await fn.handler({ data: req.body?.data ?? {}, auth, rawRequest: req });
+    let result: unknown;
+    if (onMongo) {
+      result = await inMongo(call, by);
+    } else {
+      try {
+        result = await call();
+      } catch (e) {
+        if (!isQuotaError(e)) throw e;
+        await reportQuota(name);
+        onMongo = isAdmin && (await getMode(true)).mode === 'mongo';
+        if (!onMongo) throw new HttpsError('unavailable', LIMIT_MESSAGE);
+        console.warn(`[${name}] Firestore limit reached; running on MongoDB instead.`);
+        result = await inMongo(call, by);
+      }
+    }
     res.json({ result: result ?? null });
   } catch (e) {
+    if (isQuotaError(e)) {
+      res.status(503).json({ error: { status: 'unavailable', message: LIMIT_MESSAGE } });
+      return;
+    }
     if (e instanceof HttpsError) {
       res.status(STATUS[e.code] ?? 400).json({ error: { status: e.code, message: e.message } });
       return;
     }
-    console.error(`[${req.params.name}]`, e);
+    console.error(`[${name}]`, e);
     res.status(500).json({ error: { status: 'internal', message: 'Something went wrong on the server. Please try again.' } });
   }
 });
@@ -133,5 +180,8 @@ app.listen(port, () => {
   console.log(`CDS Pass API listening on :${port}`);
   // One-time move to "multiple CDS per member" (does nothing after the first successful run).
   handlers.migrateMemberships().catch((e) => console.error('[migrate] memberships failed', e));
+  // Firestore ⇄ MongoDB: switch-back timer, and fill the MongoDB copy once if it is empty.
+  startDbTimers();
+  void backfillIfEmpty();
   console.log(`Allowed websites: ${origins.join(', ')}`);
 });

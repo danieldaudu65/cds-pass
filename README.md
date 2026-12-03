@@ -18,6 +18,7 @@ A web app that ends the queue for numbers at NYSC CDS.
 | API server (Express): all anti-cheat rules, dues, Paystack | **Render** (free tier) | `server/` |
 | Live app data, logins, profile photos, push delivery | Firebase (Firestore, Auth, Storage, Cloud Messaging) | `firestore.rules`, `storage.rules` |
 | Non-live exco activity history | MongoDB Atlas via the API server (with Firestore fallback) | `server/src/mongo.ts` |
+| Backup copy for the admin pages when Firestore hits its daily limit | MongoDB Atlas (`fs_docs`, `fs_pending`, `fs_state`) | `server/src/dbMode.ts` |
 
 The old `functions/` folder is no longer used; the same code now lives in `server/src/handlers.ts`.
 You can delete `functions/` when you like.
@@ -105,6 +106,29 @@ Create an Atlas database user and set Atlas Network Access so the Render API can
 Render as `MONGODB_URI`. For local testing, put it in `server/keys.env` (git-ignored) and run `npm run dev:keys`;
 leave it out to use the Firestore fallback. Never put it in `server/dev.env` (that file is committed) or in
 any frontend file.
+
+### Admin pages on MongoDB when Firestore hits its daily limit
+With `MONGODB_URI` set, the server keeps a copy of Firestore in MongoDB (`fs_docs`): every write the
+server makes is copied there after Firestore accepts it (no extra Firestore reads). The first time the
+server starts with MongoDB set up, it fills the copy once (one read per document).
+
+- **Automatic switch:** when Firestore answers "quota exceeded", the admin pages (`admin*` actions) run
+  on the MongoDB copy instead. Members and excos get "CDS Pass has reached its database limit for today".
+- **Admin changes on MongoDB** (banner, maintenance, pausing groups, team, broadcasts) are saved to the
+  copy and queued in `fs_pending`.
+- **Switch back:** Firebase's free limits reset at midnight US Pacific (about 09:00 Lagos in winter,
+  08:00 in summer). After that, the server checks Firestore every 5 minutes (and every 30 minutes if it
+  is still out), copies the queued changes back into Firestore in order, then switches back.
+  Add a cron-job.org job every 30 minutes so this also happens after Render has been asleep:
+  `https://<render-app>.onrender.com/cron/db-check?key=<CRON_SECRET>`.
+- **Manual:** Admin → Controls → Database shows the status and has buttons to switch to MongoDB, switch
+  back (copies changes back first), copy everything again, and copy changes back.
+- **Not covered:** members' and excos' screens read Firestore live from the phone, so they stop working
+  until the reset. Phones also save their own phone number, photo and alert tokens straight to Firestore;
+  those reach the MongoDB copy on the next "Copy everything now".
+
+Code: `server/src/mirror.ts` (the copy), `server/src/mongoStore.ts` (MongoDB stand-in for Firestore),
+`server/src/dbMode.ts` (switch, timers, copy-back). MongoDB collections: `fs_docs`, `fs_pending`, `fs_state`.
 
 ### 3. Website on cPanel or Netlify
 The live site is `https://cdspass.name.ng`. Build the frontend with:
