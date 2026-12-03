@@ -12,7 +12,7 @@ import { randomBytes } from 'crypto';
 import type { Document, Filter, Sort } from 'mongodb';
 import { FieldPath, GeoPoint, Timestamp } from 'firebase-admin/firestore';
 import { mongoCollection } from './mongo';
-import { applyToMirror, isPlainMap, isTimestamp, mirrorCollection, sentinelOf, toMongo, type WriteKind, type WriteOp } from './mirror';
+import { applyToMirror, isPlainMap, isTimestamp, mirrorCollection, sentinelOf, toMongo, type MirrorDoc, type WriteKind, type WriteOp } from './mirror';
 
 export const PENDING_COLLECTION = 'fs_pending';
 
@@ -167,19 +167,19 @@ function condition(op: Op, value: unknown): unknown {
 class Query {
   constructor(
     protected readonly store: MongoFirestore,
-    protected readonly base: Filter<Document>,
-    protected readonly filters: Filter<Document>[] = [],
+    protected readonly base: Filter<MirrorDoc>,
+    protected readonly filters: Filter<MirrorDoc>[] = [],
     protected readonly order: [string, 1 | -1][] = [],
     protected readonly max: number | null = null,
   ) {}
-  protected clone(changes: { filters?: Filter<Document>[]; order?: [string, 1 | -1][]; max?: number | null }) {
+  protected clone(changes: { filters?: Filter<MirrorDoc>[]; order?: [string, 1 | -1][]; max?: number | null }) {
     return new Query(this.store, this.base, changes.filters ?? this.filters, changes.order ?? this.order, changes.max === undefined ? this.max : changes.max);
   }
   where(field: string | FieldPath, op: Op, value: unknown): Query {
     const key = fieldKey(field);
     const val = key === '_docId' && typeof value === 'string' && value.includes('/') ? value.split('/').pop() : key === '_docId' && value && typeof value === 'object' && 'id' in (value as object) ? (value as { id: string }).id : value;
     const cond = key === '_docId' && Array.isArray(val) ? condition(op, val.map((x) => (typeof x === 'string' ? x.split('/').pop() : (x as { id: string }).id))) : condition(op, val);
-    return this.clone({ filters: [...this.filters, { [key]: cond } as Filter<Document>] });
+    return this.clone({ filters: [...this.filters, { [key]: cond } as Filter<MirrorDoc>] });
   }
   orderBy(field: string | FieldPath, dir: 'asc' | 'desc' = 'asc'): Query {
     return this.clone({ order: [...this.order, [fieldKey(field), dir === 'desc' ? -1 : 1]] });
@@ -187,7 +187,7 @@ class Query {
   limit(n: number): Query {
     return this.clone({ max: n });
   }
-  private filter(): Filter<Document> {
+  private filter(): Filter<MirrorDoc> {
     return this.filters.length ? { $and: [this.base, ...this.filters] } : this.base;
   }
   async get(): Promise<QuerySnap> {

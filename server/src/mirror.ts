@@ -21,6 +21,11 @@ export const MIRROR_SUBCOLLECTIONS = ['sessions', 'attendees', 'dues', 'status',
 
 export const MIRROR_COLLECTION = 'fs_docs';
 
+/** A document in `fs_docs`. Its _id is the Firestore path (text), not a MongoDB ObjectId. */
+export interface MirrorDoc extends Document {
+  _id: string;
+}
+
 export type WriteKind = 'set' | 'create' | 'update' | 'delete';
 export interface WriteOp {
   kind: WriteKind;
@@ -166,7 +171,7 @@ export function pathInfo(path: string) {
 export const skippedPath = (path: string) => path.split('/').some((seg, i) => i % 2 === 0 && MIRROR_SKIP.has(seg));
 
 /** One write → MongoDB bulk operation on `fs_docs`. */
-export function toBulkOp(op: WriteOp, now = new Date()): AnyBulkWriteOperation<Document> {
+export function toBulkOp(op: WriteOp, now = new Date()): AnyBulkWriteOperation<MirrorDoc> {
   const meta = { ...pathInfo(op.path), _ts: now };
   if (op.kind === 'delete') return { deleteOne: { filter: { _id: op.path } } };
   if (op.kind === 'create' || (op.kind === 'set' && !op.merge)) {
@@ -178,7 +183,7 @@ export function toBulkOp(op: WriteOp, now = new Date()): AnyBulkWriteOperation<D
 }
 
 export async function mirrorCollection() {
-  const col = await mongoCollection<Document>(MIRROR_COLLECTION);
+  const col = await mongoCollection<MirrorDoc>(MIRROR_COLLECTION);
   if (!indexesMade) {
     indexesMade = true;
     await Promise.all([col.createIndex({ _col: 1, _docId: 1 }), col.createIndex({ _cid: 1 })]).catch((e) => {
@@ -338,7 +343,8 @@ export async function runBackfill(firestore: FsLike, onDone?: (s: BackfillState)
           .map((d: FsDoc) => {
             const now = new Date();
             const replacement = { ...pathInfo(d.ref.path), _ts: now, _bf: runId, d: resolveForReplace(d.data() ?? {}, now) };
-            return { replaceOne: { filter: { _id: d.ref.path }, replacement, upsert: true } };
+            const bulk: AnyBulkWriteOperation<MirrorDoc> = { replaceOne: { filter: { _id: d.ref.path }, replacement, upsert: true } };
+            return bulk;
           });
         if (ops.length) await col.bulkWrite(ops, { ordered: false });
         backfillState.docs += ops.length;
