@@ -99,7 +99,7 @@ export function MyGroups({ compact = false, onlyIfSeveral = false }: { compact?:
                   <span className="block truncate text-sm font-bold">{m.groupName || 'CDS group'}</span>
                   <span className="block text-xs text-muted">
                     {m.role === 'exco' ? 'Exco' : 'Member'} ·{' '}
-                    {m.status === 'approved' ? 'Approved' : m.status === 'pending' ? 'Waiting for approval' : 'Not approved'}
+                    {m.status === 'approved' ? 'Approved' : m.status === 'pending' ? 'Waiting for approval' : m.removedReason ? 'Removed' : 'Not approved'}
                   </span>
                 </span>
                 {current ? (

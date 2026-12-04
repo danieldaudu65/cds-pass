@@ -63,6 +63,7 @@ export default function Pending() {
   const { profile, logout } = useAuth();
   if (!profile) return null;
   const rejected = profile.status === 'rejected';
+  const removed = rejected && !!profile.removedReason;
 
   return (
     <div className="screen hero-green text-white">
@@ -90,10 +91,21 @@ export default function Pending() {
         >
           {rejected ? (
             <div className="text-center">
-              <p className="text-lg font-extrabold text-bad">Not approved</p>
-              <p className="mt-1 text-sm text-muted">
-                An exco could not confirm your details. Speak to your CDS exco with your NYSC ID card.
-              </p>
+              <p className="text-lg font-extrabold text-bad">{removed ? 'Removed from this CDS group' : 'Not approved'}</p>
+              {removed ? (
+                <>
+                  <p className="mt-3 rounded-2xl bg-bad-bg px-4 py-3 text-sm text-ink">
+                    <b>Reason:</b> {profile.removedReason}
+                  </p>
+                  <p className="mt-2 text-sm text-muted">
+                    {profile.removedByName ? `Removed by ${profile.removedByName}. ` : ''}If this is a mistake, speak to your CDS exco. They can approve you again.
+                  </p>
+                </>
+              ) : (
+                <p className="mt-1 text-sm text-muted">
+                  An exco could not confirm your details. Speak to your CDS exco with your NYSC ID card.
+                </p>
+              )}
             </div>
           ) : (
             <>

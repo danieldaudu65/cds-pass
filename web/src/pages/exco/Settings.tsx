@@ -23,6 +23,7 @@ const actionText: Record<string, string> = {
   session_closed: 'Closed the meeting',
   notification_test: 'Tested push notifications',
   manual_checkin: 'Manual check-in',
+  member_removed: 'Removed a member',
   start_number_set: 'Set where app numbers start',
   paper_number: 'Gave a paper-list number',
   paper_number_removed: 'Removed a paper-list number',

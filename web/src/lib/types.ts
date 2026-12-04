@@ -14,6 +14,10 @@ export interface Profile {
   status: MemberStatus;
   fcmTokens?: string[];
   createdAt?: Timestamp;
+  /** Set when an exco removed this person from the group (status becomes 'rejected'). */
+  removedReason?: string;
+  removedByName?: string;
+  removedAt?: Timestamp;
 }
 
 export interface Group {
@@ -160,6 +164,10 @@ export interface Membership {
   status: MemberStatus;
   createdAt?: Timestamp;
   approvedAt?: Timestamp;
+  /** Set when an exco removed this person from the group (status becomes 'rejected'). */
+  removedReason?: string;
+  removedByName?: string;
+  removedAt?: Timestamp;
 }
 
 /** What a member's tag shows. 'expired' = the meeting it belonged to has been closed. */

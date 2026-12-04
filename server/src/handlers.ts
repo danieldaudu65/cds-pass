@@ -810,6 +810,8 @@ export const approveMember = onCall(async (req: CallableRequest) => {
     status: approve ? 'approved' : 'rejected',
     approvedBy: e.uid,
     approvedAt: FieldValue.serverTimestamp(),
+    // Approving again after a removal clears the removal note.
+    ...(approve ? { removedReason: FieldValue.delete(), removedBy: FieldValue.delete(), removedByName: FieldValue.delete(), removedAt: FieldValue.delete() } : {}),
   });
   await log(e.gid, e.uid, approve ? 'member_approved' : 'member_rejected', {
     target: uid,
@@ -823,6 +825,51 @@ export const approveMember = onCall(async (req: CallableRequest) => {
 
 
 
+
+/**
+ * Any exco: removes an approved person from this CDS group (e.g. approved by mistake), with a reason.
+ * They become "not approved" here, are told why, and lose today's place in the queue if still waiting.
+ * Only the main exco can remove another exco; nobody can remove the main exco or themselves.
+ * Undo: approve them again from Members → Removed.
+ */
+export const removeMember = onCall(async (req: CallableRequest) => {
+  const e = await exco(req);
+  const { uid, user } = await findMember(e.gid, req.data);
+  const reason = typeof req.data?.reason === 'string' ? req.data.reason.trim().replace(/\s+/g, ' ') : '';
+  if (reason.length < 3) throw fail('invalid-argument', 'Give a reason for removing this person.');
+  if (reason.length > 200) throw fail('invalid-argument', 'Keep the reason under 200 characters.');
+  if (uid === e.uid) throw fail('failed-precondition', 'You cannot remove yourself.');
+  const group = (await groupRef(e.gid).get()).data();
+  const mainUid = group?.mainExcoUid ?? group?.createdBy;
+  if (uid === mainUid) throw fail('failed-precondition', 'The main exco who created this CDS group cannot be removed.');
+  if (user.role === 'exco' && e.uid !== mainUid) throw fail('permission-denied', 'Only the main exco can remove another exco.');
+  if (user.status !== 'approved') throw fail('failed-precondition', 'Only approved members can be removed. Use Reject for people still waiting.');
+  await updateMembership(e.gid, uid, {
+    status: 'rejected',
+    role: 'member',
+    removedReason: reason,
+    removedBy: e.uid,
+    removedByName: e.name,
+    removedAt: FieldValue.serverTimestamp(),
+  });
+  // Take back today's place in the queue if they haven't been thumbprinted yet.
+  const today = attendeeRef(e.gid, lagosDate(), uid);
+  const a = (await today.get()).data();
+  let tookNumber: number | null = null;
+  if (a && a.status === 'waiting') {
+    await today.delete();
+    tookNumber = Number(a.number);
+  }
+  await log(e.gid, e.uid, 'member_removed', { target: uid, stateCode: user.stateCode, reason, ...(tookNumber ? { number: tookNumber } : {}) });
+  await notify(
+    [uid],
+    `Removed from ${group?.name ?? 'your CDS group'}`,
+    `An exco removed you from this CDS group. Reason: ${reason}. Speak to your CDS exco if this is a mistake.`,
+    '/home',
+    'member-removed',
+  );
+  return { ok: true, tookNumber };
+});
 
 /** Make someone an exco (or back to member). */
 export const setRole = onCall(async (req: CallableRequest) => {

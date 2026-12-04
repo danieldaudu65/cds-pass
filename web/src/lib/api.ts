@@ -42,6 +42,7 @@ export const api = {
   setPriority: callable<Who, { ok: true; pNumber: number }>('setPriority'),
   callNext: callable<{ mode: 'priority' | 'next' }, { ok: true; batch: Batch; notified: number; inBatch: number }>('callNext'),
   giveNextNumber: callable<Who, { number: number; already: boolean; member: PublicMember }>('giveNextNumber'),
+  removeMember: callable<Who & { reason: string }, { ok: true; tookNumber: number | null }>('removeMember'),
   setStartNumber: callable<{ from: number }, { ok: true; from: number; paperUpTo: number }>('setStartNumber'),
   givePaperNumber: callable<Who & { number: number; move?: boolean }, { number: number; already: boolean; was: number | null; member: PublicMember }>('givePaperNumber'),
   removePaperNumber: callable<{ uid: string }, { ok: true; number: number }>('removePaperNumber'),
