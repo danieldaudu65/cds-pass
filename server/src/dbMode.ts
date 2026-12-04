@@ -1,6 +1,12 @@
 /**
- * FIRESTORE ⇄ MONGODB SWITCH (admin pages)
+ * FIRESTORE ⇄ MONGODB SWITCH (admin pages): OFF BY DEFAULT
  * --------------------------------------------------------------------------------------
+ * Since the project moved to Firebase's Blaze plan, Firestore no longer stops at a daily limit,
+ * so this backup is switched off (no copying into MongoDB, no switching, no admin buttons).
+ * Set DB_BACKUP=on on the server to turn the automatic backup back on.
+ * While off, any admin changes still waiting from an earlier switch are copied back into
+ * Firestore by themselves (retireBackup), then nothing else runs.
+ *
  *  firestore  normal. Every server write is also copied into MongoDB (mirror.ts).
  *  mongo      the admin handlers run on the MongoDB copy (mongoStore.ts). Their writes are queued
  *             in `fs_pending` and copied back into Firestore when switching back.
@@ -45,6 +51,9 @@ const als = new AsyncLocalStorage<Ctx>();
 const STATE = 'fs_state';
 const DEFAULT_STATE: ModeState = { mode: 'firestore', auto: false, reason: null, since: null, retryAt: null, by: null };
 
+/** The backup only runs when DB_BACKUP=on (and MongoDB is set up). */
+export const backupEnabled = () => mongoConfigured() && process.env.DB_BACKUP === 'on';
+
 let real: Firestore | null = null;
 const realDb = () => (real ??= getFirestore());
 const mongoDb = new MongoFirestore(() => als.getStore()?.by ?? 'admin');
@@ -55,7 +64,7 @@ const mongoDb = new MongoFirestore(() => als.getStore()?.by ?? 'admin');
  */
 export function routedDb(firestore: Firestore): Firestore {
   real = firestore;
-  if (mongoConfigured()) installMirror(firestore, () => !!als.getStore()?.noMirror);
+  if (backupEnabled()) installMirror(firestore, () => !!als.getStore()?.noMirror);
   return new Proxy(firestore, {
     get(target, prop) {
       const t: any = als.getStore()?.mongo ? mongoDb : target;
@@ -160,8 +169,8 @@ export async function switchToMongo(opts: { auto: boolean; reason: string; by: s
 
 /** Called when any request hits Firestore's limit. */
 export async function reportQuota(where: string) {
-  if (!mongoConfigured()) {
-    console.error(`[db-mode] Firestore limit reached in ${where}; MongoDB is not set up, so nothing to switch to.`);
+  if (!backupEnabled()) {
+    console.error(`[db-mode] Firestore limit reached in ${where}; the MongoDB backup is off, so nothing to switch to.`);
     return;
   }
   try {
@@ -205,6 +214,10 @@ export async function maybeAutoReturn() {
   if (!mongoConfigured() || autoRunning) return;
   autoRunning = true;
   try {
+    if (!backupEnabled()) {
+      await retireBackup();
+      return;
+    }
     const m = await getMode(true);
     if (m.mode === 'mongo' && m.auto && m.retryAt && new Date(m.retryAt).getTime() <= Date.now()) {
       try {
@@ -221,6 +234,29 @@ export async function maybeAutoReturn() {
   } finally {
     autoRunning = false;
   }
+}
+
+let retired = false;
+
+/**
+ * Backup switched off: copy any admin changes still waiting into Firestore, point the admin pages back
+ * at Firestore, then stop checking. Retries on the timer until Firestore accepts the changes.
+ */
+async function retireBackup() {
+  if (retired) return;
+  const [m, pending] = await Promise.all([getMode(true), pendingCount()]);
+  if (m.mode === 'firestore' && pending === 0) {
+    retired = true;
+    if (timer) clearInterval(timer);
+    return;
+  }
+  if (!(await firestoreWorks())) return;
+  const r = pending ? await copyBack() : { applied: 0, remaining: 0 };
+  if (r.remaining > 0) return;
+  await saveMode({ ...DEFAULT_STATE, by: 'backup switched off' });
+  retired = true;
+  if (timer) clearInterval(timer);
+  console.log(`[db-mode] MongoDB backup is off; copied ${r.applied} waiting change(s) back into Firestore.`);
 }
 
 let timer: NodeJS.Timeout | null = null;
@@ -330,7 +366,7 @@ export async function startBackfill(by: string) {
 
 /** On start: if the copy has never been filled, fill it once (at most one try a day). */
 export async function backfillIfEmpty() {
-  if (!mongoConfigured()) return;
+  if (!backupEnabled()) return;
   try {
     const info = await (await stateCol()).findOne({ _id: 'mirror' as any });
     if (info?.lastBackfillAt) return;

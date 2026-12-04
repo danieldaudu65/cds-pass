@@ -89,10 +89,6 @@ export const api = {
     { on: boolean; people: { uid: string; show: boolean; role: string; tenure: string; line: string }[] },
     { ok: true }
   >('adminSetSpotlight'),
-  adminDbStatus: callable<Record<string, never>, AdminDbStatus>('adminDbStatus'),
-  adminDbSetMode: callable<{ mode: 'firestore' | 'mongo' }, { ok: true; mode: string; copiedBack: number; skipped: number }>('adminDbSetMode'),
-  adminDbFullCopy: callable<Record<string, never>, { ok: true; running: boolean }>('adminDbFullCopy'),
-  adminDbCopyBack: callable<Record<string, never>, { ok: true; applied: number; skipped: number; remaining: number }>('adminDbCopyBack'),
   joinAnotherGroup: callable<{ joinCode: string }, { ok: true; gid: string; groupName: string; status: string; role: string }>('joinAnotherGroup'),
   switchGroup: callable<{ gid: string }, { ok: true; gid: string; groupName: string; role: string; status: string }>('switchGroup'),
   leaveGroup: callable<{ gid: string }, { ok: true }>('leaveGroup'),
@@ -240,33 +236,6 @@ export interface AdminSpotlight {
   group: { gid: string; name: string } | null;
   people: AdminSpotlightPerson[];
 }
-
-/** Firestore ⇄ MongoDB switch for the admin pages (server: dbMode.ts). */
-export type AdminDbStatus =
-  | { mongoConfigured: false }
-  | {
-      mongoConfigured: true;
-      mode: 'firestore' | 'mongo';
-      auto: boolean;
-      reason: string | null;
-      sinceMs: number | null;
-      retryAtMs: number | null;
-      by: string | null;
-      nextResetMs: number;
-      pending: number;
-      copy: {
-        docs: number;
-        lastFullCopyMs: number | null;
-        lastFullCopyDocs: number | null;
-        lastFullCopyError: string | null;
-        fullCopyRunning: boolean;
-        fullCopyProgress: number | null;
-        liveCopied: number;
-        liveFailed: number;
-        liveLastError: string | null;
-      };
-      lastCopyBack: { atMs: number | null; applied: number; skipped: number; remaining: number; error: string | null } | null;
-    };
 
 export interface GroupStats {
   generatedAt: number;

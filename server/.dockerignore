@@ -1,0 +1,8 @@
+# Keep secrets and local-only files out of the Cloud Run image.
+node_modules
+dist
+.env
+.env.*
+keys.env
+dev.env
+*.log

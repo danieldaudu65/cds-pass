@@ -1,5 +1,5 @@
 /**
- * CDS Pass API server (Express). Runs on Render; locally with `npm run dev`.
+ * CDS Pass API server (Express). Runs on Render or Google Cloud Run (server/Dockerfile); locally with `npm run dev`.
  *
  *   POST /api/<action>      { data }  →  { result }   (same actions the app already uses)
  *   POST /paystack/webhook             Paystack payment events
@@ -10,7 +10,7 @@ import express, { type Request, type Response } from 'express';
 import { getAuth } from 'firebase-admin/auth';
 import { HttpsError, type Callable, type RawEndpoint } from './compat';
 import * as handlers from './handlers';
-import { backfillIfEmpty, getMode, inMongo, isQuotaError, maybeAutoReturn, reportQuota, startDbTimers } from './dbMode';
+import { backfillIfEmpty, backupEnabled, getMode, inMongo, isQuotaError, maybeAutoReturn, reportQuota, startDbTimers } from './dbMode';
 import { uploadRouter } from './upload';
 
 const app = express();
@@ -128,7 +128,7 @@ app.post('/api/:name', async (req: Request, res: Response) => {
   const name = req.params.name;
   const isAdmin = name.startsWith('admin') || name === 'spotlight';
   const by = (auth?.token?.email as string | undefined)?.split('@')[0] ?? 'admin';
-  let onMongo = isAdmin && (await getMode()).mode === 'mongo';
+  let onMongo = isAdmin && backupEnabled() && (await getMode()).mode === 'mongo';
   if (isAdmin && onMongo) void maybeAutoReturn();
 
   // Maintenance mode (switched on in Admin mode): only the admin team can use the app meanwhile.
@@ -155,7 +155,7 @@ app.post('/api/:name', async (req: Request, res: Response) => {
       } catch (e) {
         if (!isQuotaError(e)) throw e;
         await reportQuota(name);
-        onMongo = isAdmin && (await getMode(true)).mode === 'mongo';
+        onMongo = isAdmin && backupEnabled() && (await getMode(true)).mode === 'mongo';
         if (!onMongo) throw new HttpsError('unavailable', LIMIT_MESSAGE);
         console.warn(`[${name}] Firestore limit reached; running on MongoDB instead.`);
         result = await inMongo(call, by);
@@ -181,7 +181,8 @@ app.listen(port, () => {
   console.log(`CDS Pass API listening on :${port}`);
   // One-time move to "multiple CDS per member" (does nothing after the first successful run).
   handlers.migrateMemberships().catch((e) => console.error('[migrate] memberships failed', e));
-  // Firestore ⇄ MongoDB: switch-back timer, and fill the MongoDB copy once if it is empty.
+  // Firestore ⇄ MongoDB (off unless DB_BACKUP=on): copies back any changes still waiting, and,
+  // when the backup is on, runs the switch-back timer and fills the MongoDB copy once.
   startDbTimers();
   void backfillIfEmpty();
   console.log(`Allowed websites: ${origins.join(', ')}`);

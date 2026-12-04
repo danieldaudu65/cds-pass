@@ -14,7 +14,7 @@ import { getFirestore, FieldPath, FieldValue, Timestamp } from 'firebase-admin/f
 import { getAuth } from 'firebase-admin/auth';
 import { getMessaging } from 'firebase-admin/messaging';
 import { mongoCollection, mongoConfigured } from './mongo';
-import { copyBack, dbStatus, routedDb, startBackfill, switchToFirestore, switchToMongo } from './dbMode';
+import { routedDb } from './dbMode';
 import { createHash, createHmac, randomBytes, randomInt } from 'crypto';
 import {
   Batch,
@@ -2568,53 +2568,6 @@ export const adminSetSpotlight = onCall(async (req: CallableRequest) => {
   spotlightCache = null;
   console.log(`[platform] ${me.stateCode} updated the spotlight (${people.filter((p) => p.show).length} shown, on=${on})`);
   return { ok: true };
-});
-
-/* ---------- database: Firestore ⇄ MongoDB (see dbMode.ts) ---------- */
-
-export const adminDbStatus = onCall(async (req: CallableRequest) => {
-  await platformMember(req, 'viewer');
-  return dbStatus();
-});
-
-export const adminDbSetMode = onCall(async (req: CallableRequest) => {
-  const me = await platformMember(req, 'admin');
-  const mode = req.data?.mode;
-  let copiedBack = 0;
-  let skipped = 0;
-  if (mode === 'mongo') {
-    const s = await dbStatus();
-    if (!s.mongoConfigured) throw fail('failed-precondition', 'MongoDB is not set up on the server (MONGODB_URI).');
-    if (!s.copy.docs) throw fail('failed-precondition', 'The MongoDB copy is empty. Tap “Copy everything now” first.');
-    await switchToMongo({ auto: false, reason: `Switched by ${me.stateCode}`, by: me.stateCode });
-  } else if (mode === 'firestore') {
-    const r = await switchToFirestore(me.stateCode);
-    copiedBack = r.applied;
-    skipped = r.skipped;
-  } else {
-    throw fail('invalid-argument', 'Choose Firestore or MongoDB.');
-  }
-  configCache = null;
-  overviewCache = null;
-  console.log(`[platform] ${me.stateCode} switched the admin database to ${mode}`);
-  return { ok: true, mode, copiedBack, skipped };
-});
-
-/** Reads every Firestore document once (1 read each) to refresh the MongoDB copy. Runs in the background. */
-export const adminDbFullCopy = onCall(async (req: CallableRequest) => {
-  const me = await platformMember(req, 'admin');
-  const s = await startBackfill(me.stateCode);
-  return { ok: true, running: s.running };
-});
-
-/** Copies admin changes made on MongoDB back into Firestore now (also happens when switching back). */
-export const adminDbCopyBack = onCall(async (req: CallableRequest) => {
-  await platformMember(req, 'admin');
-  const r = await copyBack();
-  configCache = null;
-  overviewCache = null;
-  if (r.error) throw fail('unavailable', `Copied ${r.applied} back; ${r.remaining} still waiting. Firestore said: ${r.error}`);
-  return { ok: true, applied: r.applied, skipped: r.skipped, remaining: r.remaining };
 });
 
 /* ======================================================================================

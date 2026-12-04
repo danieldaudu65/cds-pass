@@ -107,7 +107,35 @@ Render as `MONGODB_URI`. For local testing, put it in `server/keys.env` (git-ign
 leave it out to use the Firestore fallback. Never put it in `server/dev.env` (that file is committed) or in
 any frontend file.
 
+### Run the API on Google Cloud Run (instead of Render)
+The server builds with `server/Dockerfile`. Cloud Run is set up once in the Google Cloud console; after that
+every `git push` to `master` builds and deploys it, like Render.
+
+1. **Create the service:** console.cloud.google.com → project **cds-pass** → **Cloud Run** → **Deploy container → Service**
+   → **Continuously deploy from a repository** → **Set up with Cloud Build** → connect GitHub → pick this repo →
+   branch `^master$` → **Build type: Dockerfile**, source location **`/server/Dockerfile`** → Save.
+2. **Settings:** name `cds-pass-api` · region **europe-west1** (same as Firestore) · **Allow public access** ·
+   billing **Request-based** · min instances **0**, max **3** · memory 512 MiB, 1 CPU · **Startup CPU boost** on.
+3. **Variables (Containers → Variables & secrets):** copy every value from Render: `FIREBASE_SERVICE_ACCOUNT`,
+   `FIREBASE_STORAGE_BUCKET`, `CORS_ORIGINS`, `PLATFORM_ADMIN_STATE_CODE`, `CRON_SECRET`, `MONGODB_URI`,
+   `MONGODB_DATABASE`, `PAYSTACK_SECRET_KEY`, `CLOUDINARY_*`, `SERVICE_FEE_PERCENT`, `PAYSTACK_FEE_PERCENT`.
+   Do **not** set `PORT` (Cloud Run sets it).
+4. **Create**, wait for the green tick, then open `<service-url>/health`.
+5. **Point everything at the new address** (`https://cds-pass-api-….europe-west1.run.app`):
+   - `web/.env`: `VITE_API_URL=<service-url>`, then `npm run build` and upload `web/dist`.
+   - Paystack dashboard → Settings → API Keys & Webhooks → webhook URL `<service-url>/paystack/webhook`.
+   - cron-job.org jobs: `<service-url>/cron/reminders?key=…` (and `/cron/db-check?key=…` if used).
+6. Keep Render running for a few days, then suspend it. To go back, remove `VITE_API_URL`, rebuild, and
+   point Paystack and cron-job.org at Render again.
+
+Logs: Cloud Run → `cds-pass-api` → **Logs**, or the **Cloud Code** extension in VS Code.
+
 ### Admin pages on MongoDB when Firestore hits its daily limit
+**Switched off (December 2026):** the project is on Firebase's Blaze plan, so Firestore no longer stops
+at a daily limit. The backup below is off and the Database card was removed from Admin. Any admin changes
+still waiting from an earlier switch are copied back into Firestore by themselves when the server starts.
+To turn the automatic backup back on (no admin buttons), set `DB_BACKUP=on` on the server.
+
 With `MONGODB_URI` set, the server keeps a copy of Firestore in MongoDB (`fs_docs`): every write the
 server makes is copied there after Firestore accepts it (no extra Firestore reads). The first time the
 server starts with MongoDB set up, it fills the copy once (one read per document).

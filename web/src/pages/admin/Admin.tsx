@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { Button, Checkbox, ErrorBox, Field, Icon, Page, Pill, Select, Stat } from '../../components/ui';
 import { usePlatformRole } from '../../hooks/usePlatform';
-import { api, type AdminConfig, type AdminDbStatus, type AdminSpotlightPerson, type AdminGroupRow, type AdminMemberRow, type AdminOverview } from '../../lib/api';
+import { api, type AdminConfig, type AdminSpotlightPerson, type AdminGroupRow, type AdminMemberRow, type AdminOverview } from '../../lib/api';
 import { Avatar } from '../../components/Avatar';
 import { downloadSheet, slug } from '../../lib/exportSheet';
 import { errorText } from '../../lib/firebase';
@@ -372,179 +372,6 @@ function TemplateChips({ items, onPick }: { items: { emoji?: string; label: stri
   );
 }
 
-/* ---------------------------------------------------------------- database (Firestore ⇄ MongoDB) */
-
-const lagosTime = (ms: number | null) =>
-  ms ? new Date(ms).toLocaleString('en-GB', { timeZone: 'Africa/Lagos', weekday: 'short', hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'short' }) : '—';
-
-function DatabaseCard({ status, error, canEdit, onChanged }: { status: AdminDbStatus | null; error: string; canEdit: boolean; onChanged: () => void }) {
-  const [busy, setBusy] = useState('');
-  const running = !!status?.mongoConfigured && status.copy.fullCopyRunning;
-
-  // While a full copy runs, keep the numbers fresh.
-  useEffect(() => {
-    if (!running) return;
-    const t = setInterval(onChanged, 3000);
-    return () => clearInterval(t);
-  }, [running, onChanged]);
-
-  async function act(key: string, fn: () => Promise<string>) {
-    setBusy(key);
-    try {
-      toast(await fn(), 'success');
-    } catch (e) {
-      toast(errorText(e), 'error');
-    } finally {
-      setBusy('');
-      onChanged();
-    }
-  }
-
-  if (!status) {
-    return (
-      <div className="card space-y-2">
-        <p className="font-bold">🗄️ Database for admin pages</p>
-        {error ? (
-          <>
-            <p className="text-sm text-bad">Couldn’t load the database switch: {error}</p>
-            <p className="text-xs text-muted">If the server was just updated with this feature, deploy it to Render first, then reload this page.</p>
-          </>
-        ) : (
-          <div className="h-10 animate-pulse rounded-2xl bg-line" />
-        )}
-        <Button variant="ghost" className="h-11 text-sm" onClick={onChanged}>
-          Try again
-        </Button>
-      </div>
-    );
-  }
-  if (!status.mongoConfigured) {
-    return (
-      <div className="card space-y-2">
-        <p className="font-bold">🗄️ Database</p>
-        <p className="text-sm text-muted">MongoDB isn’t set up on the server, so the admin pages can’t switch over. Add MONGODB_URI on Render.</p>
-      </div>
-    );
-  }
-
-  const onMongo = status.mode === 'mongo';
-  const c = status.copy;
-  return (
-    <div className={`card space-y-3 ${onMongo ? 'ring-2 ring-warn' : ''}`}>
-      <div className="flex items-center justify-between gap-2">
-        <p className="font-bold">🗄️ Database for admin pages</p>
-        <Pill tone={onMongo ? 'warn' : 'green'}>{onMongo ? 'MongoDB backup' : 'Firestore'}</Pill>
-      </div>
-
-      {onMongo ? (
-        <div className="space-y-1.5 rounded-2xl bg-warn-bg p-3 text-sm text-ink">
-          <p>
-            <b>Admin pages are using the MongoDB copy</b> since {lagosTime(status.sinceMs)}
-            {status.auto ? ' (switched automatically).' : status.by ? ` (switched by ${status.by}).` : '.'}
-          </p>
-          {status.reason && <p className="text-xs text-muted">{status.reason}</p>}
-          <p>
-            {status.auto
-              ? `It switches back by itself once Firestore resets. Next try: ${lagosTime(status.retryAtMs)}.`
-              : 'It stays on MongoDB until you switch back.'}
-          </p>
-          <p className="text-xs text-muted">Members’ and excos’ screens still use Firestore, so they may not work until it resets.</p>
-        </div>
-      ) : (
-        <p className="text-sm text-muted">
-          Every change is also copied into MongoDB. If Firestore hits its daily limit, the admin pages switch to that copy automatically and switch back after the reset
-          (next reset: {lagosTime(status.nextResetMs)}).
-        </p>
-      )}
-
-      <div className="grid grid-cols-2 gap-2">
-        <Stat tone="light" value={status.pending.toLocaleString()} label="Changes waiting to copy back" />
-        <Stat tone="light" value={c.docs.toLocaleString()} label="Documents in the MongoDB copy" />
-      </div>
-      <ul className="space-y-1 text-xs text-muted">
-        <li>
-          Last full copy: {c.fullCopyRunning ? <b className="text-ink">running now… {c.fullCopyProgress?.toLocaleString() ?? 0} copied</b> : `${lagosTime(c.lastFullCopyMs)}${c.lastFullCopyDocs != null ? ` (${c.lastFullCopyDocs.toLocaleString()} documents)` : ''}`}
-        </li>
-        {c.lastFullCopyError && <li className="text-bad">Last full copy failed: {c.lastFullCopyError}</li>}
-        {c.liveFailed > 0 && (
-          <li className="text-bad">
-            {c.liveFailed} change{c.liveFailed === 1 ? '' : 's'} could not be copied since the server started{c.liveLastError ? ` (${c.liveLastError})` : ''}. Run a full copy.
-          </li>
-        )}
-        {status.lastCopyBack?.atMs && (
-          <li>
-            Last copy back to Firestore: {lagosTime(status.lastCopyBack.atMs)} · {status.lastCopyBack.applied} copied
-            {status.lastCopyBack.skipped ? `, ${status.lastCopyBack.skipped} skipped` : ''}
-            {status.lastCopyBack.error ? <span className="text-bad"> · stopped: {status.lastCopyBack.error}</span> : ''}
-          </li>
-        )}
-      </ul>
-
-      {onMongo ? (
-        <Button
-          disabled={!canEdit}
-          loading={busy === 'back'}
-          onClick={() =>
-            confirm(`Switch the admin pages back to Firestore?\n\n${status.pending} change${status.pending === 1 ? '' : 's'} made on MongoDB will be copied into Firestore first.`) &&
-            act('back', async () => {
-              const r = await api.adminDbSetMode({ mode: 'firestore' });
-              return `Back on Firestore · ${r.copiedBack} change${r.copiedBack === 1 ? '' : 's'} copied back`;
-            })
-          }
-        >
-          Switch back to Firestore
-        </Button>
-      ) : (
-        <Button
-          variant="outline"
-          disabled={!canEdit || !c.docs}
-          loading={busy === 'mongo'}
-          onClick={() =>
-            confirm('Switch the admin pages to the MongoDB copy?\n\nChanges you make there are copied back into Firestore when you switch back.') &&
-            act('mongo', async () => {
-              await api.adminDbSetMode({ mode: 'mongo' });
-              return 'Admin pages now use MongoDB';
-            })
-          }
-        >
-          Switch admin to MongoDB
-        </Button>
-      )}
-      <div className="grid grid-cols-2 gap-2">
-        <Button
-          variant="ghost"
-          className="h-12 text-sm"
-          disabled={!canEdit || c.fullCopyRunning}
-          loading={busy === 'full'}
-          onClick={() =>
-            confirm(`Copy everything from Firestore into MongoDB now?\n\nThis reads every document once (about ${Math.max(c.docs, 1).toLocaleString()} Firestore reads), so avoid it on a busy day.`) &&
-            act('full', async () => {
-              await api.adminDbFullCopy({});
-              return 'Full copy started';
-            })
-          }
-        >
-          Copy everything now
-        </Button>
-        <Button
-          variant="ghost"
-          className="h-12 text-sm"
-          disabled={!canEdit || !status.pending || onMongo}
-          loading={busy === 'copyBack'}
-          onClick={() =>
-            act('copyBack', async () => {
-              const r = await api.adminDbCopyBack({});
-              return `${r.applied} change${r.applied === 1 ? '' : 's'} copied back to Firestore`;
-            })
-          }
-        >
-          Copy changes back
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 /* ---------------------------------------------------------------- spotlight (excos behind CDS Pass) */
 
 /** Usual CDS exco posts, offered as suggestions; any other role can still be typed. */
@@ -715,22 +542,8 @@ function SpotlightCard({ canEdit }: { canEdit: boolean }) {
   );
 }
 
-/** Controls tab: database, switches, tight security, banner, maintenance. */
-function Controls({
-  config,
-  canEdit,
-  onSaved,
-  db,
-  dbError,
-  onDbChanged,
-}: {
-  config: AdminConfig;
-  canEdit: boolean;
-  onSaved: () => void;
-  db: AdminDbStatus | null;
-  dbError: string;
-  onDbChanged: () => void;
-}) {
+/** Controls tab: spotlight, switches, tight security, banner, maintenance. */
+function Controls({ config, canEdit, onSaved }: { config: AdminConfig; canEdit: boolean; onSaved: () => void }) {
   const [banner, setBanner] = useState(config.banner ?? '');
   const [maintenance, setMaintenance] = useState(config.maintenance ?? '');
   const [strikeLimit, setStrikeLimit] = useState(String(config.strikeLimit ?? 2));
@@ -753,7 +566,6 @@ function Controls({
   return (
     <div className="space-y-4">
       {!canEdit && <p className="rounded-2xl bg-gold-bg px-4 py-3 text-sm text-gold-text">You have view-only access.</p>}
-      <DatabaseCard status={db} error={dbError} canEdit={canEdit} onChanged={onDbChanged} />
       <SpotlightCard canEdit={canEdit} />
       <div className="card space-y-3">
         <p className="font-bold">Switches</p>
@@ -1074,26 +886,10 @@ export default function Admin() {
   const [tab, setTab] = useState<Tab>('overview');
   const [data, setData] = useState<AdminOverview | null>(null);
   const [config, setConfig] = useState<AdminConfig | null>(null);
-  const [db, setDb] = useState<AdminDbStatus | null>(null);
-  const [dbError, setDbError] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const loadDb = useCallback(() => {
-    api
-      .adminDbStatus({})
-      .then((s) => {
-        setDb(s);
-        setDbError('');
-      })
-      .catch((e) => {
-        setDb(null);
-        setDbError(errorText(e));
-      });
-  }, []);
-
   const load = useCallback(async (refresh = false) => {
-    loadDb();
     setLoading(true);
     setError('');
     try {
@@ -1105,7 +901,7 @@ export default function Admin() {
     } finally {
       setLoading(false);
     }
-  }, [loadDb]);
+  }, []);
 
   useEffect(() => {
     void load();
@@ -1150,20 +946,6 @@ export default function Admin() {
         </div>
       </header>
       <Page className="mx-auto max-w-5xl space-y-4 pb-16">
-        {db?.mongoConfigured && db.mode === 'mongo' && (
-          <button
-            type="button"
-            onClick={() => setTab('controls')}
-            className="flex w-full items-start gap-2 rounded-2xl bg-warn-bg px-4 py-3 text-left text-sm text-ink"
-          >
-            <span>🗄️</span>
-            <span className="flex-1">
-              <b>Running on the MongoDB backup.</b> Firestore {db.auto ? 'hit its daily limit' : 'is switched off for admin pages'}; numbers here come from the copy
-              {db.pending ? ` and ${db.pending} change${db.pending === 1 ? '' : 's'} will be copied back` : ''}.{' '}
-              {db.auto ? `Switches back after the reset (${lagosTime(db.retryAtMs)}).` : 'Switch back in Controls.'}
-            </span>
-          </button>
-        )}
         <ErrorBox>{error}</ErrorBox>
         {!data || !config ? (
           <div className="grid gap-3 lg:grid-cols-2">
@@ -1176,7 +958,7 @@ export default function Admin() {
         ) : tab === 'groups' ? (
           <Groups data={data} canEdit={canEdit} onChanged={() => load(true)} />
         ) : tab === 'controls' ? (
-          <Controls key={JSON.stringify(config)} config={config} canEdit={canEdit} onSaved={() => load()} db={db} dbError={dbError} onDbChanged={loadDb} />
+          <Controls key={JSON.stringify(config)} config={config} canEdit={canEdit} onSaved={() => load()} />
         ) : tab === 'message' ? (
           <Broadcast data={data} canEdit={canEdit} />
         ) : (
