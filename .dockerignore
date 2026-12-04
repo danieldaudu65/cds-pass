@@ -1,0 +1,10 @@
+# Keep local-only files out of the Cloud Run build (the build uses only server/).
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+**/keys.env
+**/dev.env
+web
+*.log
+CDS-PASS-HANDOVER.md
