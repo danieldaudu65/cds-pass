@@ -83,6 +83,12 @@ export const api = {
   >('adminBroadcast'),
   adminGroupMembers: callable<{ gid: string }, { members: AdminMemberRow[] }>('adminGroupMembers'),
   adminSetTeamMember: callable<{ stateCode: string; role: 'admin' | 'viewer' | null }, { ok: true }>('adminSetTeamMember'),
+  spotlight: callable<Record<string, never>, SpotlightPublic>('spotlight'),
+  adminSpotlight: callable<Record<string, never>, AdminSpotlight>('adminSpotlight'),
+  adminSetSpotlight: callable<
+    { on: boolean; people: { uid: string; show: boolean; role: string; tenure: string; line: string }[] },
+    { ok: true }
+  >('adminSetSpotlight'),
   adminDbStatus: callable<Record<string, never>, AdminDbStatus>('adminDbStatus'),
   adminDbSetMode: callable<{ mode: 'firestore' | 'mongo' }, { ok: true; mode: string; copiedBack: number; skipped: number }>('adminDbSetMode'),
   adminDbFullCopy: callable<Record<string, never>, { ok: true; running: boolean }>('adminDbFullCopy'),
@@ -203,6 +209,36 @@ export interface AdminConfig {
   lateLaneFrom: number;
   team: { stateCode: string; role: 'admin' | 'viewer' }[];
   owner: string | null;
+}
+
+/** The excos behind CDS Pass, shown to everyone (no state codes or phone numbers). */
+export interface SpotlightPersonPublic {
+  name: string;
+  photoURL: string | null;
+  role: string;
+  tenure: string;
+  line: string;
+}
+export type SpotlightPublic =
+  | { on: false }
+  | { on: true; groupName: string; people: SpotlightPersonPublic[]; builder: { name: string; photoURL: string | null } | null };
+
+export interface AdminSpotlightPerson {
+  uid: string;
+  name: string;
+  photoURL: string | null;
+  /** Still an exco in the group today (false = was saved before, no longer exco). */
+  excoNow: boolean;
+  show: boolean;
+  role: string;
+  tenure: string;
+  line: string;
+  order: number;
+}
+export interface AdminSpotlight {
+  on: boolean;
+  group: { gid: string; name: string } | null;
+  people: AdminSpotlightPerson[];
 }
 
 /** Firestore ⇄ MongoDB switch for the admin pages (server: dbMode.ts). */

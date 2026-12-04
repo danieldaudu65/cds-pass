@@ -11,6 +11,7 @@ import { enableNotifications, pushState, type PushState } from '../../lib/messag
 import { normalizePhone } from '../../lib/rules';
 import { toast } from '../../lib/toast';
 import { uploadAvatar } from '../../lib/upload';
+import { Spotlight } from '../../components/Spotlight';
 
 export default function Profile() {
   const me = useMe();
@@ -117,6 +118,8 @@ export default function Profile() {
         <div className="card">
           <ThemeToggle />
         </div>
+
+        <Spotlight />
 
         <ErrorBox>{error}</ErrorBox>
 

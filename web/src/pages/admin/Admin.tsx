@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { Button, Checkbox, ErrorBox, Field, Icon, Page, Pill, Select, Stat } from '../../components/ui';
 import { usePlatformRole } from '../../hooks/usePlatform';
-import { api, type AdminConfig, type AdminDbStatus, type AdminGroupRow, type AdminMemberRow, type AdminOverview } from '../../lib/api';
+import { api, type AdminConfig, type AdminDbStatus, type AdminSpotlightPerson, type AdminGroupRow, type AdminMemberRow, type AdminOverview } from '../../lib/api';
 import { Avatar } from '../../components/Avatar';
 import { downloadSheet, slug } from '../../lib/exportSheet';
 import { errorText } from '../../lib/firebase';
@@ -545,6 +545,172 @@ function DatabaseCard({ status, error, canEdit, onChanged }: { status: AdminDbSt
   );
 }
 
+/* ---------------------------------------------------------------- spotlight (excos behind CDS Pass) */
+
+/** Usual CDS exco posts, offered as suggestions; any other role can still be typed. */
+const EXCO_ROLES = [
+  'President',
+  'Vice President',
+  'General Secretary',
+  'Assistant General Secretary',
+  'Financial Secretary',
+  'Treasurer',
+  'PRO',
+  'Assistant PRO',
+  'Welfare Officer',
+  'Provost',
+  'Social Director',
+  'Project Manager',
+  'Legal Adviser',
+  'Ex-Officio',
+];
+
+function SpotlightCard({ canEdit }: { canEdit: boolean }) {
+  const [on, setOn] = useState(false);
+  const [group, setGroup] = useState<{ gid: string; name: string } | null | undefined>(undefined);
+  const [people, setPeople] = useState<AdminSpotlightPerson[]>([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(true);
+
+  const load = useCallback(() => {
+    api
+      .adminSpotlight({})
+      .then((r) => {
+        setOn(r.on);
+        setGroup(r.group);
+        setPeople(r.people);
+        setError('');
+      })
+      .catch((e) => {
+        setGroup(null);
+        setError(errorText(e));
+      });
+  }, []);
+  useEffect(load, [load]);
+
+  const change = (uid: string, patch: Partial<AdminSpotlightPerson>) => setPeople((ps) => ps.map((p) => (p.uid === uid ? { ...p, ...patch } : p)));
+  const move = (i: number, by: number) =>
+    setPeople((ps) => {
+      const j = i + by;
+      if (j < 0 || j >= ps.length) return ps;
+      const next = [...ps];
+      [next[i], next[j]] = [next[j], next[i]];
+      return next;
+    });
+
+  async function save(nextOn = on) {
+    setBusy(true);
+    setError('');
+    try {
+      await api.adminSetSpotlight({ on: nextOn, people: people.map(({ uid, show, role, tenure, line }) => ({ uid, show, role, tenure, line })) });
+      setOn(nextOn);
+      toast(nextOn ? 'Spotlight saved and showing' : 'Spotlight saved (hidden)', 'success');
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const shown = people.filter((p) => p.show).length;
+  return (
+    <div className="card space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <p className="font-bold">⭐ Excos behind CDS Pass</p>
+          <p className="text-xs text-muted">{group ? group.name : group === null ? 'Group not found' : 'Loading…'}</p>
+        </div>
+        <Pill tone={on ? 'green' : 'muted'}>{on ? `Showing ${shown}` : 'Hidden'}</Pill>
+      </div>
+      <p className="text-sm text-muted">
+        Everyone sees this on the opening screen and in Profile. It shows each exco’s photo, name, role, tenure and your short line, never their state code.
+      </p>
+      <ErrorBox>{error}</ErrorBox>
+      {group && (
+        <>
+          <Button variant="ghost" className="h-11 text-sm" onClick={() => setOpen((o) => !o)}>
+            {open ? 'Hide the list' : `Edit the excos (${people.length})`}
+          </Button>
+          <datalist id="exco-roles">
+            {EXCO_ROLES.map((r) => (
+              <option key={r} value={r} />
+            ))}
+          </datalist>
+          {open && (
+            <ul className="space-y-3">
+              {people.length === 0 && <li className="text-sm text-muted">No excos in this group yet.</li>}
+              {people.map((p, i) => (
+                <li key={p.uid} className={`space-y-2 rounded-2xl border border-line p-3 ${p.show ? '' : 'opacity-60'}`}>
+                  <div className="flex items-center gap-3">
+                    <Avatar src={p.photoURL} name={p.name} size={44} />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-bold">{p.name}</p>
+                      <p className="text-xs text-muted">{p.excoNow ? 'Exco' : 'No longer exco'}{p.photoURL ? '' : ' · no photo yet'}</p>
+                    </div>
+                    <div className="flex flex-col">
+                      <button type="button" disabled={!canEdit || i === 0} onClick={() => move(i, -1)} className="px-2 text-lg disabled:opacity-30" aria-label="Move up">
+                        ▲
+                      </button>
+                      <button type="button" disabled={!canEdit || i === people.length - 1} onClick={() => move(i, 1)} className="px-2 text-lg disabled:opacity-30" aria-label="Move down">
+                        ▼
+                      </button>
+                    </div>
+                  </div>
+                  <Checkbox checked={p.show} onChange={(v) => canEdit && change(p.uid, { show: v })} className="text-sm font-semibold">
+                    Show in the spotlight
+                  </Checkbox>
+                  {p.show && (
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <p className="text-xs font-bold text-muted sm:col-span-2">Role (what they were) and tenure</p>
+                      <input
+                        className="input"
+                        list="exco-roles"
+                        placeholder="Role, e.g. President"
+                        maxLength={40}
+                        disabled={!canEdit}
+                        value={p.role}
+                        onChange={(e) => change(p.uid, { role: e.target.value })}
+                        aria-label={`Role of ${p.name}`}
+                      />
+                      <input
+                        className="input"
+                        placeholder="Tenure, e.g. Nov 2026 – Oct 2027"
+                        maxLength={40}
+                        disabled={!canEdit}
+                        value={p.tenure}
+                        onChange={(e) => change(p.uid, { tenure: e.target.value })}
+                        aria-label={`Tenure of ${p.name}`}
+                      />
+                      <input
+                        className="input sm:col-span-2"
+                        placeholder="Short line (optional), e.g. Kept every meeting on time"
+                        maxLength={160}
+                        disabled={!canEdit}
+                        value={p.line}
+                        onChange={(e) => change(p.uid, { line: e.target.value })}
+                        aria-label={`Short line for ${p.name}`}
+                      />
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="grid grid-cols-2 gap-2">
+            <Button variant="outline" disabled={!canEdit} loading={busy} onClick={() => save(on)}>
+              Save
+            </Button>
+            <Button variant={on ? 'ghost' : 'gold'} disabled={!canEdit || (!on && !shown)} loading={busy} onClick={() => save(!on)}>
+              {on ? 'Hide it' : 'Save & show'}
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Controls tab: database, switches, tight security, banner, maintenance. */
 function Controls({
   config,
@@ -584,6 +750,7 @@ function Controls({
     <div className="space-y-4">
       {!canEdit && <p className="rounded-2xl bg-gold-bg px-4 py-3 text-sm text-gold-text">You have view-only access.</p>}
       <DatabaseCard status={db} error={dbError} canEdit={canEdit} onChanged={onDbChanged} />
+      <SpotlightCard canEdit={canEdit} />
       <div className="card space-y-3">
         <p className="font-bold">Switches</p>
         <Checkbox

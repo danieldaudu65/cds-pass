@@ -2428,6 +2428,148 @@ export const adminSetTeamMember = onCall(async (req: CallableRequest) => {
   return { ok: true };
 });
 
+/* ---------- Spotlight: the excos behind CDS Pass ----------
+ * Shown to everyone on the opening screen (no sign-in needed) and in Profile → About CDS Pass.
+ * Excos come from the NDLEA/Horticulture CDS group, where CDS Pass was built. Only their name,
+ * photo, role, tenure and a short line are ever shown — never state codes or phone numbers.
+ */
+
+interface SpotlightPerson {
+  uid: string;
+  show: boolean;
+  role: string;
+  tenure: string;
+  line: string;
+  order: number;
+}
+interface SpotlightConfig {
+  on?: boolean;
+  gid?: string;
+  people?: SpotlightPerson[];
+}
+
+const spotlightRef = () => db.doc('platform/spotlight');
+let spotlightCache: { at: number; value: unknown } | null = null;
+
+/** The group CDS Pass was built in: the one saved before, else the NDLEA/Horticulture group. */
+async function spotlightGroup(saved?: string): Promise<{ gid: string; name: string } | null> {
+  if (saved) {
+    const g = await groupRef(saved).get();
+    if (g.exists) return { gid: g.id, name: String(g.data()!.name ?? 'CDS group') };
+  }
+  const all = await db.collection('groups').get();
+  const name = (d: FirebaseFirestore.QueryDocumentSnapshot) => String(d.data().name ?? '');
+  const hit = all.docs.find((d) => /ndlea/i.test(name(d)) && /horticult/i.test(name(d))) ?? all.docs.find((d) => /ndlea|horticult/i.test(name(d)));
+  return hit ? { gid: hit.id, name: name(hit) } : null;
+}
+
+/** "LA/26B/1234" → "Batch 26B · 2026/27" (a starting suggestion for tenure; the admin can change it). */
+function suggestTenure(stateCode: unknown): string {
+  const m = /\/(\d{2})([A-Z])\//i.exec(String(stateCode ?? ''));
+  if (!m) return '';
+  const year = 2000 + Number(m[1]);
+  return `Batch ${m[1]}${m[2].toUpperCase()} · ${year}/${String((year + 1) % 100).padStart(2, '0')}`;
+}
+
+/** Public: what the opening screen shows. Cached for 5 minutes so visitors don't use database reads. */
+export const spotlight = onCall(async () => {
+  if (spotlightCache && Date.now() - spotlightCache.at < 5 * 60_000) return spotlightCache.value;
+  const cfg = ((await spotlightRef().get()).data() ?? {}) as SpotlightConfig;
+  let value: unknown = { on: false };
+  const shown = (cfg.people ?? []).filter((p) => p.show).sort((a, b) => a.order - b.order);
+  if (cfg.on && shown.length) {
+    const group = await spotlightGroup(cfg.gid);
+    const owner = process.env.PLATFORM_ADMIN_STATE_CODE;
+    const [users, ownerSnap] = await Promise.all([
+      db.getAll(...shown.map((p) => userRef(p.uid))),
+      owner ? db.collection('users').where('stateCode', '==', owner).limit(1).get() : null,
+    ]);
+    const builder = ownerSnap?.docs[0]?.data();
+    value = {
+      on: true,
+      groupName: group?.name ?? 'NDLEA/Horticulture CDS',
+      people: shown
+        .map((p, i) => {
+          const u = users[i].data();
+          return u ? { name: String(u.fullName ?? ''), photoURL: (u.photoURL as string) ?? null, role: p.role, tenure: p.tenure, line: p.line } : null;
+        })
+        .filter(Boolean),
+      builder: builder ? { name: String(builder.fullName ?? ''), photoURL: (builder.photoURL as string) ?? null } : null,
+    };
+  }
+  spotlightCache = { at: Date.now(), value };
+  return value;
+});
+
+/** Admin: the NDLEA/Horticulture excos, with what is saved for each. */
+export const adminSpotlight = onCall(async (req: CallableRequest) => {
+  await platformMember(req, 'viewer');
+  const cfg = ((await spotlightRef().get()).data() ?? {}) as SpotlightConfig;
+  const group = await spotlightGroup(cfg.gid);
+  if (!group) return { on: !!cfg.on, group: null, people: [] };
+  const excos = await db.collection('memberships').where('gid', '==', group.gid).where('role', '==', 'exco').get();
+  const saved = new Map((cfg.people ?? []).map((p) => [p.uid, p]));
+  const uids = [...new Set([...excos.docs.filter((d) => d.data().status === 'approved').map((d) => String(d.data().uid)), ...saved.keys()])];
+  const users = uids.length ? await db.getAll(...uids.map((u) => userRef(u))) : [];
+  const excoNow = new Set(excos.docs.map((d) => String(d.data().uid)));
+  const people = uids
+    .map((uid, i) => {
+      const u = users[i].data();
+      if (!u) return null;
+      const s = saved.get(uid);
+      return {
+        uid,
+        name: String(u.fullName ?? ''),
+        photoURL: (u.photoURL as string) ?? null,
+        excoNow: excoNow.has(uid),
+        show: s ? s.show : true,
+        role: s?.role ?? '',
+        tenure: s?.tenure ?? suggestTenure(u.stateCode),
+        line: s?.line ?? '',
+        order: s?.order ?? 1000 + i,
+      };
+    })
+    .filter((p): p is NonNullable<typeof p> => !!p)
+    .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
+    .map((p, i) => ({ ...p, order: i }));
+  return { on: !!cfg.on, group, people };
+});
+
+/** Admin: saves who is shown, their role, tenure, short line and order, and turns the spotlight on/off. */
+export const adminSetSpotlight = onCall(async (req: CallableRequest) => {
+  const me = await platformMember(req, 'admin');
+  const d = req.data ?? {};
+  const cfg = ((await spotlightRef().get()).data() ?? {}) as SpotlightConfig;
+  const group = await spotlightGroup(cfg.gid);
+  if (!group) throw fail('not-found', 'Couldn’t find the NDLEA/Horticulture CDS group.');
+  const list = Array.isArray(d.people) ? (d.people as Record<string, unknown>[]) : [];
+  if (list.length > 40) throw fail('invalid-argument', 'Too many people.');
+  const clip = (v: unknown, label: string, max: number) => {
+    const t = typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : '';
+    if (t.length > max) throw fail('invalid-argument', `${label} can be at most ${max} characters.`);
+    return t;
+  };
+  const people: SpotlightPerson[] = [];
+  for (const [i, p] of list.entries()) {
+    const uid = String(p.uid ?? '');
+    if (!uid || !(await getMembership(group.gid, uid))) throw fail('invalid-argument', 'Someone in the list is not in this CDS group.');
+    people.push({
+      uid,
+      show: p.show !== false,
+      role: clip(p.role, 'Role', 40),
+      tenure: clip(p.tenure, 'Tenure', 40),
+      line: clip(p.line, 'The short line', 160),
+      order: i,
+    });
+  }
+  const on = d.on === true;
+  if (on && !people.some((p) => p.show)) throw fail('invalid-argument', 'Tick at least one exco to show.');
+  await spotlightRef().set({ on, gid: group.gid, people, updatedBy: me.stateCode, updatedAt: FieldValue.serverTimestamp() });
+  spotlightCache = null;
+  console.log(`[platform] ${me.stateCode} updated the spotlight (${people.filter((p) => p.show).length} shown, on=${on})`);
+  return { ok: true };
+});
+
 /* ---------- database: Firestore ⇄ MongoDB (see dbMode.ts) ---------- */
 
 export const adminDbStatus = onCall(async (req: CallableRequest) => {
