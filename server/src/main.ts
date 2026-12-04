@@ -124,8 +124,9 @@ app.post('/api/:name', async (req: Request, res: Response) => {
   }
 
   // Admin pages run on the MongoDB copy while Firestore is switched off for them (dbMode.ts).
+  // So does the public spotlight on the opening screen (read-only: names, photos, roles).
   const name = req.params.name;
-  const isAdmin = name.startsWith('admin');
+  const isAdmin = name.startsWith('admin') || name === 'spotlight';
   const by = (auth?.token?.email as string | undefined)?.split('@')[0] ?? 'admin';
   let onMongo = isAdmin && (await getMode()).mode === 'mongo';
   if (isAdmin && onMongo) void maybeAutoReturn();
