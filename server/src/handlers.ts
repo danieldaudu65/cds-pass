@@ -2891,6 +2891,63 @@ export const adminSetAdminsCard = onCall(async (req: CallableRequest) => {
   return { ok: true };
 });
 
+/**
+ * Owner: move someone between "Meet the excos" and "Meet the admins".
+ *  toAdmins = true  → added to the admin team (as a viewer if they aren't on it yet), hidden from
+ *                     the excos strip and shown in the admins strip (keeping their role/line).
+ *  toAdmins = false → hidden from the admins strip and shown again in the excos strip
+ *                     (their admin-team access stays; remove it in the Team tab if needed).
+ */
+export const adminMoveSpotlightPerson = onCall(async (req: CallableRequest) => {
+  const me = await platformMember(req, 'owner');
+  const toAdmins = req.data?.toAdmins !== false;
+  let uid = typeof req.data?.uid === 'string' ? req.data.uid : '';
+  let sc = normalizeStateCode(req.data?.stateCode);
+  if (!uid && sc) {
+    try {
+      uid = (await auth.getUserByEmail(stateCodeToEmail(sc))).uid;
+    } catch {
+      /* handled below */
+    }
+  }
+  const u = uid ? (await userRef(uid).get()).data() : undefined;
+  if (!u) throw fail('not-found', 'Couldn’t find that person’s CDS Pass account.');
+  sc = normalizeStateCode(u.stateCode) ?? sc;
+  if (!sc) throw fail('failed-precondition', 'This person has no valid state code on their profile.');
+  const owner = normalizeStateCode(process.env.PLATFORM_ADMIN_STATE_CODE);
+
+  const spot = ((await spotlightRef().get()).data() ?? {}) as SpotlightConfig;
+  const card = ((await adminsCardRef().get()).data() ?? {}) as { on?: boolean; people?: AdminCardPerson[] };
+  const spotPeople = [...(spot.people ?? [])];
+  let cardPeople = [...(card.people ?? [])];
+  const fromSpot = spotPeople.find((p) => p.uid === uid);
+
+  if (toAdmins) {
+    if (sc !== owner) {
+      const team = (await platformConfig(true)).team ?? {};
+      if (!team[sc]) await platformRef().set({ team: { [sc]: 'viewer' } }, { merge: true });
+    }
+    if (fromSpot) fromSpot.show = false;
+    const existing = cardPeople.find((p) => p.stateCode === sc);
+    if (existing) existing.show = true;
+    else cardPeople.push({ stateCode: sc, show: true, role: fromSpot?.role ?? '', line: fromSpot?.line ?? '', order: cardPeople.length });
+  } else {
+    cardPeople = cardPeople.map((p) => (p.stateCode === sc ? { ...p, show: false } : p));
+    if (fromSpot) fromSpot.show = true;
+    else spotPeople.push({ uid, show: true, role: '', tenure: suggestTenure(sc), line: '', order: spotPeople.length });
+  }
+
+  await Promise.all([
+    spot.gid || spotPeople.length ? spotlightRef().set({ people: spotPeople }, { merge: true }) : Promise.resolve(),
+    adminsCardRef().set({ people: cardPeople.map((p, i) => ({ ...p, order: i })), ...(toAdmins && card.on === undefined ? { on: true } : {}) }, { merge: true }),
+  ]);
+  configCache = null;
+  spotlightCache = null;
+  adminsCardCache = null;
+  console.log(`[platform] ${me.stateCode} moved ${sc} to ${toAdmins ? 'admins' : 'excos'}`);
+  return { ok: true, stateCode: sc };
+});
+
 /* ======================================================================================
  * CDS STATS for excos (Dashboard): the Admin-style charts, but only for their own group.
  * Cached 5 minutes per group so opening the dashboard doesn't use many database reads.

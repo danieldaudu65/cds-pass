@@ -396,7 +396,22 @@ const EXCO_ROLES = [
   'Ex-Officio',
 ];
 
-function SpotlightCard({ canEdit }: { canEdit: boolean }) {
+/** Owner: move someone between the excos strip and the admins strip. */
+async function movePerson(who: { uid?: string; stateCode?: string; name: string }, toAdmins: boolean, onMoved: () => void) {
+  const q = toAdmins
+    ? `Move ${who.name} to “Meet the admins”?\n\nThey are hidden from the excos strip, shown with the admins, and added to the admin Team as a Viewer (they can look, not change anything).`
+    : `Move ${who.name} back to “Meet the excos”?\n\nThey are hidden from the admins strip. Their Team access stays; remove it in the Team tab if needed.`;
+  if (!confirm(q)) return;
+  try {
+    await api.adminMoveSpotlightPerson({ uid: who.uid, stateCode: who.stateCode, toAdmins });
+    toast(toAdmins ? `${who.name} is now in Meet the admins` : `${who.name} is back in Meet the excos`, 'success');
+    onMoved();
+  } catch (e) {
+    toast(errorText(e), 'error');
+  }
+}
+
+function SpotlightCard({ canEdit, isOwner, onMoved }: { canEdit: boolean; isOwner: boolean; onMoved: () => void }) {
   const [on, setOn] = useState(false);
   const [group, setGroup] = useState<{ gid: string; name: string } | null | undefined>(undefined);
   const [people, setPeople] = useState<AdminSpotlightPerson[]>([]);
@@ -488,9 +503,20 @@ function SpotlightCard({ canEdit }: { canEdit: boolean }) {
                       </button>
                     </div>
                   </div>
-                  <Checkbox checked={p.show} onChange={(v) => canEdit && change(p.uid, { show: v })} className="text-sm font-semibold">
-                    Show in the spotlight
-                  </Checkbox>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Checkbox checked={p.show} onChange={(v) => canEdit && change(p.uid, { show: v })} className="text-sm font-semibold">
+                      Show in the spotlight
+                    </Checkbox>
+                    {isOwner && (
+                      <button
+                        type="button"
+                        onClick={() => movePerson({ uid: p.uid, name: p.name }, true, onMoved)}
+                        className="h-9 rounded-xl bg-green-light px-3 text-xs font-bold text-green"
+                      >
+                        🛡️ Move to Meet the admins
+                      </button>
+                    )}
+                  </div>
                   {p.show && (
                     <div className="grid gap-2 sm:grid-cols-2">
                       <p className="text-xs font-bold text-muted sm:col-span-2">Role (what they were) and tenure</p>
@@ -555,7 +581,7 @@ const ADMIN_ROLES = [
   'Partnerships',
 ];
 
-function AdminsCard({ canEdit }: { canEdit: boolean }) {
+function AdminsCard({ canEdit, isOwner, onMoved }: { canEdit: boolean; isOwner: boolean; onMoved: () => void }) {
   const [on, setOn] = useState(false);
   const [people, setPeople] = useState<AdminCardPerson[] | null>(null);
   const [error, setError] = useState('');
@@ -640,9 +666,20 @@ function AdminsCard({ canEdit }: { canEdit: boolean }) {
                   </button>
                 </div>
               </div>
-              <Checkbox checked={p.show} onChange={(v) => canEdit && change(p.stateCode, { show: v })} className="text-sm font-semibold">
-                Show in “Meet the admins”
-              </Checkbox>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Checkbox checked={p.show} onChange={(v) => canEdit && change(p.stateCode, { show: v })} className="text-sm font-semibold">
+                  Show in “Meet the admins”
+                </Checkbox>
+                {isOwner && p.platformRole !== 'owner' && p.hasAccount && (
+                  <button
+                    type="button"
+                    onClick={() => movePerson({ stateCode: p.stateCode, name: p.name }, false, onMoved)}
+                    className="h-9 rounded-xl bg-gold-bg px-3 text-xs font-bold text-gold-text"
+                  >
+                    ⭐ Back to Meet the excos
+                  </button>
+                )}
+              </div>
               {p.show && (
                 <div className="grid gap-2">
                   <input
@@ -805,6 +842,7 @@ function Controls({ config, canEdit, onSaved }: { config: AdminConfig; canEdit: 
   const [strikeLimit, setStrikeLimit] = useState(String(config.strikeLimit ?? 2));
   const [lateLaneFrom, setLateLaneFrom] = useState(String(config.lateLaneFrom ?? 30));
   const [busy, setBusy] = useState('');
+  const [moveTick, setMoveTick] = useState(0);
 
   async function save(key: string, patch: Parameters<typeof api.adminSetConfig>[0], done: string) {
     setBusy(key);
@@ -822,8 +860,8 @@ function Controls({ config, canEdit, onSaved }: { config: AdminConfig; canEdit: 
   return (
     <div className="space-y-4">
       {!canEdit && <p className="rounded-2xl bg-gold-bg px-4 py-3 text-sm text-gold-text">You have view-only access.</p>}
-      <SpotlightCard canEdit={canEdit} />
-      <AdminsCard canEdit={canEdit} />
+      <SpotlightCard key={`s${moveTick}`} canEdit={canEdit} isOwner={config.role === 'owner'} onMoved={() => setMoveTick((n) => n + 1)} />
+      <AdminsCard key={`a${moveTick}`} canEdit={canEdit} isOwner={config.role === 'owner'} onMoved={() => setMoveTick((n) => n + 1)} />
       <div className="card space-y-3">
         <p className="font-bold">Switches</p>
         <Checkbox

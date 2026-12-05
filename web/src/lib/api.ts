@@ -104,6 +104,7 @@ export const api = {
   adminSetFeedbackStatus: callable<{ id: string; status: FeedbackItem['status'] }, { ok: true }>('adminSetFeedbackStatus'),
 
   // meet the admins
+  adminMoveSpotlightPerson: callable<{ uid?: string; stateCode?: string; toAdmins: boolean }, { ok: true; stateCode: string }>('adminMoveSpotlightPerson'),
   platformAdmins: callable<Record<string, never>, AdminsPublic>('platformAdmins'),
   adminAdminsCard: callable<Record<string, never>, { on: boolean; people: AdminCardPerson[] }>('adminAdminsCard'),
   adminSetAdminsCard: callable<
