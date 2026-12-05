@@ -64,8 +64,38 @@ type Slide =
   | { kind: 'person'; i: number }
   | { kind: 'builder' };
 
+/** Words on the slideshow, so the same slides can show the excos or the admins. */
+export interface SlidesCopy {
+  header: string;
+  introTitle: string;
+  introHighlight: string;
+  introText: string;
+  badge: string;
+  ariaLabel: string;
+}
+
+const EXCO_COPY = (groupName: string): SlidesCopy => ({
+  header: 'CDS PASS · THE TEAM BEHIND IT',
+  introTitle: 'Built in',
+  introHighlight: groupName,
+  introText: 'CDS Pass was built while serving in this CDS. These excos tested it first and helped make it work for everyone. Swipe to meet them.',
+  badge: '⭐ FOUNDING EXCO',
+  ariaLabel: 'The excos behind CDS Pass',
+});
+
 /** Full-screen slideshow. Swipe, use the arrows, or let it move on by itself. */
-export function SpotlightSlides({ data, onClose, cta }: { data: Shown; onClose: () => void; cta?: { label: string; onClick: () => void } }) {
+export function SpotlightSlides({
+  data,
+  onClose,
+  cta,
+  copy: copyIn,
+}: {
+  data: Shown;
+  onClose: () => void;
+  cta?: { label: string; onClick: () => void };
+  copy?: SlidesCopy;
+}) {
+  const copy = copyIn ?? EXCO_COPY(data.groupName);
   const slides: Slide[] = [{ kind: 'intro' }, ...data.people.map((_, i) => ({ kind: 'person' as const, i })), ...(data.builder ? [{ kind: 'builder' as const }] : [])];
   const [[at, dir], setAt] = useState<[number, number]>([0, 1]);
   const [paused, setPaused] = useState(false);
@@ -115,10 +145,10 @@ export function SpotlightSlides({ data, onClose, cta }: { data: Shown; onClose: 
       className="hero-green fixed inset-0 z-50 flex flex-col text-white"
       role="dialog"
       aria-modal="true"
-      aria-label="The excos behind CDS Pass"
+      aria-label={copy.ariaLabel}
     >
       <div className="flex items-center justify-between px-5 pt-[max(1rem,env(safe-area-inset-top))]">
-        <span className="text-xs font-extrabold tracking-widest text-green-mid">CDS PASS · THE TEAM BEHIND IT</span>
+        <span className="text-xs font-extrabold tracking-widest text-green-mid">{copy.header}</span>
         <button type="button" onClick={onClose} className="grid h-10 w-10 place-items-center rounded-full bg-white/10 text-xl font-bold" aria-label="Close">
           ✕
         </button>
@@ -154,13 +184,11 @@ export function SpotlightSlides({ data, onClose, cta }: { data: Shown; onClose: 
                   ))}
                 </div>
                 <h2 className="text-3xl font-extrabold leading-tight">
-                  Built in
+                  {copy.introTitle}
                   <br />
-                  <span className="text-gold">{data.groupName}</span>
+                  <span className="text-gold">{copy.introHighlight}</span>
                 </h2>
-                <p className="text-base text-white/80">
-                  CDS Pass was built while serving in this CDS. These excos tested it first and helped make it work for everyone. Swipe to meet them.
-                </p>
+                <p className="text-base text-white/80">{copy.introText}</p>
               </div>
             )}
 
@@ -170,7 +198,7 @@ export function SpotlightSlides({ data, onClose, cta }: { data: Shown; onClose: 
                 return (
                   <div className="flex flex-col items-center space-y-4">
                     <Avatar src={p.photoURL} name={p.name} size={168} ring />
-                    <span className="rounded-full bg-gold px-3 py-1 text-xs font-extrabold tracking-wide text-ink">⭐ FOUNDING EXCO</span>
+                    <span className="rounded-full bg-gold px-3 py-1 text-xs font-extrabold tracking-wide text-ink">{copy.badge}</span>
                     <div className="space-y-1">
                       <h2 className="text-2xl font-extrabold leading-tight">{p.name}</h2>
                       {p.role && <p className="text-lg font-bold text-gold">{p.role}</p>}

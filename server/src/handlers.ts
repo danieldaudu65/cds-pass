@@ -16,6 +16,7 @@ import { getMessaging } from 'firebase-admin/messaging';
 import { mongoCollection, mongoConfigured } from './mongo';
 import { routedDb } from './dbMode';
 import { createHash, createHmac, randomBytes, randomInt } from 'crypto';
+import { feedbackInbox, mailConfigured, sendMail } from './mailer';
 import {
   Batch,
   distanceM,
@@ -792,13 +793,69 @@ export const updateMyProfile = onCall(async (req: CallableRequest) => {
     if (typeof url !== 'string' || !/^https:\/\//.test(url) || url.length > 2000) throw fail('invalid-argument', 'That photo link is not valid.');
     patch.photoURL = url;
   }
+  if (req.data?.fullName !== undefined) {
+    const name = text(req.data.fullName, 'Full name', 3, 80);
+    if (!/[A-Za-z]/.test(name)) throw fail('invalid-argument', 'Enter your real name.');
+    patch.fullName = name;
+  }
+
+  // State code = the login. Changing it changes the account's login email too.
+  const me = (await userRef(uid).get()).data();
+  if (!me) throw fail('not-found', 'Account not found.');
+  let codeChange: { from: string; to: string } | null = null;
+  if (req.data?.stateCode !== undefined) {
+    const sc = normalizeStateCode(req.data.stateCode);
+    if (!sc) throw fail('invalid-argument', 'Enter a valid state code, e.g. LA/26B/1142.');
+    const from = String(me.stateCode ?? '');
+    if (sc !== from) {
+      if (from && from === normalizeStateCode(process.env.PLATFORM_ADMIN_STATE_CODE)) {
+        throw fail('failed-precondition', 'This is the CDS Pass owner account. Its state code is set on the server and can’t be changed here.');
+      }
+      let taken = false;
+      try {
+        await auth.getUserByEmail(stateCodeToEmail(sc));
+        taken = true;
+      } catch {
+        /* not found = free */
+      }
+      if (taken) throw fail('already-exists', 'Another CDS Pass account already uses that state code.');
+      codeChange = { from, to: sc };
+      patch.stateCode = sc;
+    }
+  }
+
   if (!Object.keys(patch).length) throw fail('invalid-argument', 'Nothing to change.');
+  if (codeChange) await auth.updateUser(uid, { email: stateCodeToEmail(codeChange.to) });
+
   const mine = await db.collection('memberships').where('uid', '==', uid).get();
   const batch = db.batch();
   batch.update(userRef(uid), { ...patch, updatedAt: FieldValue.serverTimestamp() });
   mine.docs.forEach((d) => batch.update(d.ref, patch));
   await batch.commit();
-  return { ok: true };
+
+  if (codeChange) {
+    // Keep their admin-team place (it is saved by state code).
+    const team = (await platformConfig(true)).team ?? {};
+    if (team[codeChange.from]) {
+      const next = { ...team, [codeChange.to]: team[codeChange.from] };
+      delete next[codeChange.from];
+      await platformRef().set({ team: next }, { merge: true });
+      configCache = null;
+    }
+    // Tell each group's main exco, so nobody is surprised at the door.
+    const name = String(patch.fullName ?? me.fullName ?? 'A member');
+    for (const d of mine.docs) {
+      const gid = String(d.data().gid);
+      const g = (await groupRef(gid).get()).data();
+      const main = (g?.mainExcoUid ?? g?.createdBy) as string | undefined;
+      if (main && main !== uid) await notify([main], 'State code changed', `${name} changed their state code from ${codeChange.from} to ${codeChange.to}.`, '/exco/members', 'profile');
+      await log(gid, uid, 'state_code_changed', { from: codeChange.from, to: codeChange.to });
+    }
+  }
+  if (patch.fullName && patch.fullName !== me.fullName) {
+    for (const d of mine.docs) await log(String(d.data().gid), uid, 'name_changed', { from: me.fullName, to: patch.fullName });
+  }
+  return { ok: true, stateCodeChanged: !!codeChange };
 });
 
 /** Exco approves (after checking the NYSC ID card) or rejects a pending member. */
@@ -2614,6 +2671,206 @@ export const adminSetSpotlight = onCall(async (req: CallableRequest) => {
   await spotlightRef().set({ on, gid: group.gid, people, updatedBy: me.stateCode, updatedAt: FieldValue.serverTimestamp() });
   spotlightCache = null;
   console.log(`[platform] ${me.stateCode} updated the spotlight (${people.filter((p) => p.show).length} shown, on=${on})`);
+  return { ok: true };
+});
+
+/* ======================================================================================
+ * FEEDBACK: members send ideas/problems/praise from Profile → Send feedback.
+ * Saved in `feedback/{id}` (Admin → Feedback) and emailed to the admin when SMTP_USER/SMTP_PASS
+ * are set (see mailer.ts). Up to 5 a day per person.
+ * ====================================================================================== */
+
+const FEEDBACK_KINDS = { idea: '💡 Idea', problem: '🐞 Problem', praise: '🎉 Praise', other: '💬 Other' } as const;
+type FeedbackKind = keyof typeof FEEDBACK_KINDS;
+
+export const sendFeedback = onCall(async (req: CallableRequest) => {
+  const { uid, claims } = signedIn(req);
+  const d = req.data ?? {};
+  const kind: FeedbackKind = d.kind in FEEDBACK_KINDS ? d.kind : 'other';
+  const message = text(d.message, 'Your message', 5, 2000);
+  const contactOk = d.contactOk === true;
+  const page = typeof d.page === 'string' ? d.page.slice(0, 100) : '';
+  const appVersion = typeof d.appVersion === 'string' ? d.appVersion.slice(0, 40) : '';
+
+  const today = lagosDate();
+  const limitRef = db.doc(`feedbackDaily/${uid}_${today}`);
+  await db.runTransaction(async (tx) => {
+    const n = Number((await tx.get(limitRef)).data()?.count ?? 0);
+    if (n >= 5) throw fail('resource-exhausted', 'Thanks! You have sent 5 messages today. Please try again tomorrow.');
+    tx.set(limitRef, { count: n + 1, day: today });
+  });
+
+  const u = (await userRef(uid).get()).data() ?? {};
+  const gid = String(claims.gid ?? u.gid ?? '');
+  const groupName = gid ? String((await groupRef(gid).get()).data()?.name ?? '') : '';
+  const entry = {
+    uid,
+    kind,
+    message,
+    contactOk,
+    fullName: String(u.fullName ?? ''),
+    stateCode: String(u.stateCode ?? ''),
+    phone: contactOk ? ((u.phone as string) ?? null) : null,
+    gid: gid || null,
+    groupName: groupName || null,
+    role: claims.role ?? null,
+    page,
+    appVersion,
+    status: 'new',
+    emailed: false,
+    createdAt: FieldValue.serverTimestamp(),
+  };
+  const ref = await db.collection('feedback').add(entry);
+
+  if (mailConfigured() && feedbackInbox()) {
+    const lines = [
+      `${FEEDBACK_KINDS[kind]} from ${entry.fullName || 'a member'} (${entry.stateCode || 'no state code'})`,
+      groupName ? `CDS group: ${groupName}${entry.role === 'exco' ? ' · exco' : ''}` : '',
+      contactOk && entry.phone ? `Happy to be contacted: ${entry.phone}` : 'Did not ask to be contacted.',
+      page ? `Sent from: ${page}` : '',
+      '',
+      message,
+      '',
+      '— CDS Pass · Admin → Feedback to mark it done',
+    ].filter((l, i, all) => l !== '' || all[i - 1] !== '');
+    try {
+      await sendMail({ to: feedbackInbox(), subject: `CDS Pass feedback: ${FEEDBACK_KINDS[kind]} from ${entry.fullName || 'a member'}`, text: lines.join('\n') });
+      await ref.update({ emailed: true });
+    } catch (e) {
+      console.error('[feedback] email failed:', (e as Error).message);
+    }
+  }
+  return { ok: true };
+});
+
+export const adminFeedback = onCall(async (req: CallableRequest) => {
+  await platformMember(req, 'viewer');
+  const snap = await db.collection('feedback').orderBy('createdAt', 'desc').limit(150).get();
+  return {
+    emailOn: mailConfigured(),
+    items: snap.docs.map((d) => {
+      const f = d.data();
+      return {
+        id: d.id,
+        kind: f.kind as FeedbackKind,
+        message: String(f.message ?? ''),
+        fullName: String(f.fullName ?? ''),
+        stateCode: String(f.stateCode ?? ''),
+        phone: (f.phone as string) ?? null,
+        contactOk: !!f.contactOk,
+        groupName: (f.groupName as string) ?? null,
+        role: (f.role as string) ?? null,
+        page: String(f.page ?? ''),
+        status: (f.status as 'new' | 'seen' | 'done') ?? 'new',
+        emailed: !!f.emailed,
+        at: f.createdAt?.toMillis?.() ?? null,
+      };
+    }),
+  };
+});
+
+export const adminSetFeedbackStatus = onCall(async (req: CallableRequest) => {
+  const me = await platformMember(req, 'admin');
+  const id = String(req.data?.id ?? '');
+  const status = req.data?.status;
+  if (!id || !['new', 'seen', 'done'].includes(status)) throw fail('invalid-argument', 'Bad request.');
+  await db.doc(`feedback/${id}`).update({ status, statusBy: me.stateCode, statusAt: FieldValue.serverTimestamp() });
+  return { ok: true };
+});
+
+/* ======================================================================================
+ * MEET THE ADMINS: the people who started CDS Pass, tested it and run the platform.
+ * Different from the spotlight (excos of the group CDS Pass was built in): admins are the
+ * CDS Pass admin team (owner + Admin → Team). Shown on the opening screen and in Profile.
+ * Only name, photo, role and a short line are public — never state codes or phone numbers.
+ * ====================================================================================== */
+
+interface AdminCardPerson {
+  stateCode: string;
+  show: boolean;
+  role: string;
+  line: string;
+  order: number;
+}
+const adminsCardRef = () => db.doc('platform/admins');
+let adminsCardCache: { at: number; value: unknown } | null = null;
+
+/** Owner first, then the team, each with their account (if they have signed up). */
+async function adminTeamAccounts() {
+  const owner = normalizeStateCode(process.env.PLATFORM_ADMIN_STATE_CODE);
+  const team = (await platformConfig()).team ?? {};
+  const codes = [...(owner ? [owner] : []), ...Object.keys(team).filter((c) => c !== owner)];
+  const snaps = await Promise.all(codes.map((sc) => db.collection('users').where('stateCode', '==', sc).limit(1).get()));
+  return codes.map((sc, i) => {
+    const u = snaps[i].docs[0]?.data();
+    return {
+      stateCode: sc,
+      platformRole: (sc === owner ? 'owner' : team[sc]) as PlatformRole,
+      name: u ? String(u.fullName ?? '') : '',
+      photoURL: (u?.photoURL as string) ?? null,
+      hasAccount: !!u,
+    };
+  });
+}
+
+/** Public: "Meet the admins". Cached 5 minutes. */
+export const platformAdmins = onCall(async () => {
+  if (adminsCardCache && Date.now() - adminsCardCache.at < 5 * 60_000) return adminsCardCache.value;
+  const cfg = ((await adminsCardRef().get()).data() ?? {}) as { on?: boolean; people?: AdminCardPerson[] };
+  let value: unknown = { on: false };
+  if (cfg.on) {
+    const accounts = new Map((await adminTeamAccounts()).map((a) => [a.stateCode, a]));
+    const people = (cfg.people ?? [])
+      .filter((p) => p.show && accounts.get(p.stateCode)?.hasAccount)
+      .sort((a, b) => a.order - b.order)
+      .map((p) => {
+        const a = accounts.get(p.stateCode)!;
+        return { name: a.name, photoURL: a.photoURL, role: p.role, line: p.line };
+      });
+    if (people.length) value = { on: true, people };
+  }
+  adminsCardCache = { at: Date.now(), value };
+  return value;
+});
+
+export const adminAdminsCard = onCall(async (req: CallableRequest) => {
+  await platformMember(req, 'viewer');
+  const cfg = ((await adminsCardRef().get()).data() ?? {}) as { on?: boolean; people?: AdminCardPerson[] };
+  const saved = new Map((cfg.people ?? []).map((p) => [p.stateCode, p]));
+  const people = (await adminTeamAccounts())
+    .map((a, i) => {
+      const s = saved.get(a.stateCode);
+      return {
+        ...a,
+        show: s ? s.show : a.hasAccount,
+        role: s?.role ?? (a.platformRole === 'owner' ? 'Founder & Lead Developer' : ''),
+        line: s?.line ?? '',
+        order: s?.order ?? 1000 + i,
+      };
+    })
+    .sort((a, b) => a.order - b.order)
+    .map((p, i) => ({ ...p, order: i }));
+  return { on: !!cfg.on, people };
+});
+
+export const adminSetAdminsCard = onCall(async (req: CallableRequest) => {
+  const me = await platformMember(req, 'admin');
+  const d = req.data ?? {};
+  const known = new Set((await adminTeamAccounts()).map((a) => a.stateCode));
+  const list = Array.isArray(d.people) ? (d.people as Record<string, unknown>[]) : [];
+  const clip = (v: unknown, label: string, max: number) => {
+    const t = typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : '';
+    if (t.length > max) throw fail('invalid-argument', `${label} can be at most ${max} characters.`);
+    return t;
+  };
+  const people: AdminCardPerson[] = list
+    .filter((p) => known.has(String(p.stateCode)))
+    .slice(0, 12)
+    .map((p, i) => ({ stateCode: String(p.stateCode), show: p.show !== false, role: clip(p.role, 'Role', 50), line: clip(p.line, 'The short line', 160), order: i }));
+  const on = d.on === true;
+  if (on && !people.some((p) => p.show)) throw fail('invalid-argument', 'Tick at least one admin to show.');
+  await adminsCardRef().set({ on, people, updatedBy: me.stateCode, updatedAt: FieldValue.serverTimestamp() });
+  adminsCardCache = null;
   return { ok: true };
 });
 

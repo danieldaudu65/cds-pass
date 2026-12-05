@@ -340,6 +340,14 @@ export default function Members() {
                 >
                   ⬇
                 </button>
+                <Link
+                  to="/exco/gallery"
+                  aria-label="Photo gallery (PDF)"
+                  title="Photo gallery (PDF)"
+                  className="grid h-14 w-14 place-items-center rounded-2xl bg-gold-bg text-xl"
+                >
+                  🖼️
+                </Link>
               </div>
 
               {/* Batch chips (26A, 26B, 26C …), no-photo filter and sort */}

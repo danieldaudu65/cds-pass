@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { Button, Checkbox, ErrorBox, Field, Icon, Page, Pill, Select, Stat } from '../../components/ui';
 import { usePlatformRole } from '../../hooks/usePlatform';
-import { api, type AdminConfig, type AdminSpotlightPerson, type AdminGroupRow, type AdminMemberRow, type AdminOverview } from '../../lib/api';
+import { api, type AdminCardPerson, type FeedbackItem, type AdminConfig, type AdminSpotlightPerson, type AdminGroupRow, type AdminMemberRow, type AdminOverview } from '../../lib/api';
 import { Avatar } from '../../components/Avatar';
 import { downloadSheet, slug } from '../../lib/exportSheet';
 import { errorText } from '../../lib/firebase';
@@ -12,7 +12,7 @@ import { toast } from '../../lib/toast';
 import { BarList, TrendChart } from './Charts';
 import { ModeSwitch } from '../../components/PlatformChrome';
 
-type Tab = 'overview' | 'groups' | 'controls' | 'message' | 'team';
+type Tab = 'overview' | 'groups' | 'controls' | 'message' | 'feedback' | 'team';
 
 const HOURS = [6, 7, 8, 9, 10, 11, 12, 13, 14];
 const KIND_LABEL: Record<string, string> = {
@@ -542,6 +542,262 @@ function SpotlightCard({ canEdit }: { canEdit: boolean }) {
   );
 }
 
+/* ---------------------------------------------------------------- meet the admins */
+
+/** Suggested titles for the CDS Pass admins; any other title can be typed. */
+const ADMIN_ROLES = [
+  'Founder & Lead Developer',
+  'Co-founder · Community Lead',
+  'Co-founder · Testing & Support Lead',
+  'Operations & Exco Relations',
+  'Product Tester',
+  'Member Support',
+  'Partnerships',
+];
+
+function AdminsCard({ canEdit }: { canEdit: boolean }) {
+  const [on, setOn] = useState(false);
+  const [people, setPeople] = useState<AdminCardPerson[] | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api
+      .adminAdminsCard({})
+      .then((r) => {
+        setOn(r.on);
+        setPeople(r.people);
+      })
+      .catch((e) => setError(errorText(e)));
+  }, []);
+
+  const change = (sc: string, patch: Partial<AdminCardPerson>) => setPeople((ps) => ps?.map((p) => (p.stateCode === sc ? { ...p, ...patch } : p)) ?? ps);
+  const move = (i: number, by: number) =>
+    setPeople((ps) => {
+      if (!ps) return ps;
+      const j = i + by;
+      if (j < 0 || j >= ps.length) return ps;
+      const next = [...ps];
+      [next[i], next[j]] = [next[j], next[i]];
+      return next;
+    });
+
+  async function save(nextOn = on) {
+    if (!people) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api.adminSetAdminsCard({ on: nextOn, people: people.map(({ stateCode, show, role, line }) => ({ stateCode, show, role, line })) });
+      setOn(nextOn);
+      toast(nextOn ? '“Meet the admins” is showing' : '“Meet the admins” saved (hidden)', 'success');
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const shown = people?.filter((p) => p.show && p.hasAccount).length ?? 0;
+  return (
+    <div className="card space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <p className="font-bold">🛡️ Meet the admins</p>
+          <p className="text-xs text-muted">The people who started CDS Pass, tested it and run it</p>
+        </div>
+        <Pill tone={on ? 'green' : 'muted'}>{on ? `Showing ${shown}` : 'Hidden'}</Pill>
+      </div>
+      <p className="text-sm text-muted">
+        A green strip on the opening screen and in Profile, separate from the excos strip. It lists you (the owner) and everyone in the <b>Team</b> tab. To add someone, add them in Team first (a viewer can’t change anything).
+      </p>
+      <ErrorBox>{error}</ErrorBox>
+      <datalist id="admin-roles">
+        {ADMIN_ROLES.map((r) => (
+          <option key={r} value={r} />
+        ))}
+      </datalist>
+      {!people ? (
+        <div className="h-24 animate-pulse rounded-2xl bg-paper" />
+      ) : (
+        <ul className="space-y-3">
+          {people.map((p, i) => (
+            <li key={p.stateCode} className={`space-y-2 rounded-2xl border border-line p-3 ${p.show ? '' : 'opacity-60'}`}>
+              <div className="flex items-center gap-3">
+                <Avatar src={p.photoURL} name={p.name || p.stateCode} size={44} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-bold">{p.name || 'No account yet'}</p>
+                  <p className="text-xs text-muted">
+                    {p.platformRole === 'owner' ? 'Owner' : p.platformRole === 'admin' ? 'Team admin' : 'Viewer'}
+                    {!p.hasAccount ? ' · hasn’t signed up, so not shown' : p.photoURL ? '' : ' · no photo yet'}
+                  </p>
+                </div>
+                <div className="flex flex-col">
+                  <button type="button" disabled={!canEdit || i === 0} onClick={() => move(i, -1)} className="px-2 text-lg disabled:opacity-30" aria-label="Move up">
+                    ▲
+                  </button>
+                  <button type="button" disabled={!canEdit || i === people.length - 1} onClick={() => move(i, 1)} className="px-2 text-lg disabled:opacity-30" aria-label="Move down">
+                    ▼
+                  </button>
+                </div>
+              </div>
+              <Checkbox checked={p.show} onChange={(v) => canEdit && change(p.stateCode, { show: v })} className="text-sm font-semibold">
+                Show in “Meet the admins”
+              </Checkbox>
+              {p.show && (
+                <div className="grid gap-2">
+                  <input
+                    className="input"
+                    list="admin-roles"
+                    placeholder="Title, e.g. Co-founder · Community Lead"
+                    maxLength={50}
+                    disabled={!canEdit}
+                    value={p.role}
+                    onChange={(e) => change(p.stateCode, { role: e.target.value })}
+                    aria-label={`Title of ${p.name}`}
+                  />
+                  <input
+                    className="input"
+                    placeholder="Short line (optional), e.g. Tested every screen before launch"
+                    maxLength={160}
+                    disabled={!canEdit}
+                    value={p.line}
+                    onChange={(e) => change(p.stateCode, { line: e.target.value })}
+                    aria-label={`Short line for ${p.name}`}
+                  />
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="grid grid-cols-2 gap-2">
+        <Button variant="outline" disabled={!canEdit || !people} loading={busy} onClick={() => save(on)}>
+          Save
+        </Button>
+        <Button variant={on ? 'ghost' : 'gold'} disabled={!canEdit || !people || (!on && !shown)} loading={busy} onClick={() => save(!on)}>
+          {on ? 'Hide it' : 'Save & show'}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- feedback inbox */
+
+const FEEDBACK_LABEL: Record<FeedbackItem['kind'], string> = { idea: '💡 Idea', problem: '🐞 Problem', praise: '🎉 Praise', other: '💬 Other' };
+
+function FeedbackInbox({ canEdit }: { canEdit: boolean }) {
+  const [items, setItems] = useState<FeedbackItem[] | null>(null);
+  const [emailOn, setEmailOn] = useState(true);
+  const [error, setError] = useState('');
+  const [filter, setFilter] = useState<'open' | 'done' | 'all'>('open');
+  const [kind, setKind] = useState<'all' | FeedbackItem['kind']>('all');
+
+  const load = useCallback(() => {
+    api
+      .adminFeedback({})
+      .then((r) => {
+        setItems(r.items);
+        setEmailOn(r.emailOn);
+        setError('');
+      })
+      .catch((e) => setError(errorText(e)));
+  }, []);
+  useEffect(load, [load]);
+
+  async function setStatus(id: string, status: FeedbackItem['status']) {
+    setItems((xs) => xs?.map((x) => (x.id === id ? { ...x, status } : x)) ?? xs);
+    try {
+      await api.adminSetFeedbackStatus({ id, status });
+    } catch (e) {
+      toast(errorText(e), 'error');
+      load();
+    }
+  }
+
+  const list = (items ?? []).filter((x) => (filter === 'all' ? true : filter === 'done' ? x.status === 'done' : x.status !== 'done')).filter((x) => kind === 'all' || x.kind === kind);
+  const newCount = (items ?? []).filter((x) => x.status === 'new').length;
+
+  return (
+    <div className="space-y-4">
+      {!emailOn && (
+        <p className="rounded-2xl bg-gold-bg px-4 py-3 text-sm text-gold-text">
+          📧 Email alerts are off. Feedback is still saved here. To also get it by email, set <b>SMTP_USER</b> and <b>SMTP_PASS</b> on the server.
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        {(['open', 'done', 'all'] as const).map((f) => (
+          <button key={f} onClick={() => setFilter(f)} className={`h-9 rounded-full px-4 text-xs font-bold ${filter === f ? 'bg-green text-white' : 'bg-card text-ink shadow-card'}`}>
+            {f === 'open' ? `Open${newCount ? ` · ${newCount} new` : ''}` : f === 'done' ? 'Done' : 'All'}
+          </button>
+        ))}
+        <span className="mx-1 h-5 w-px bg-line" />
+        {(['all', 'idea', 'problem', 'praise', 'other'] as const).map((k) => (
+          <button key={k} onClick={() => setKind(k)} className={`h-9 rounded-full px-3 text-xs font-bold ${kind === k ? 'bg-gold text-[#3d2e00]' : 'bg-card text-ink shadow-card'}`}>
+            {k === 'all' ? 'Every kind' : FEEDBACK_LABEL[k]}
+          </button>
+        ))}
+        <button onClick={load} className="ml-auto h-9 rounded-full bg-card px-3 text-xs font-bold shadow-card">
+          ↻ Refresh
+        </button>
+      </div>
+      <ErrorBox>{error}</ErrorBox>
+      {!items ? (
+        <div className="card h-32 animate-pulse" />
+      ) : list.length === 0 ? (
+        <div className="card text-center text-sm text-muted">{items.length ? 'Nothing here.' : 'No feedback yet. Members send it from Profile → Send feedback.'}</div>
+      ) : (
+        <ul className="grid gap-3 lg:grid-cols-2">
+          {list.map((f) => (
+            <li key={f.id} className={`card space-y-2 ${f.status === 'new' ? 'ring-2 ring-gold' : ''} ${f.status === 'done' ? 'opacity-70' : ''}`}>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold">{FEEDBACK_LABEL[f.kind]}</p>
+                  <p className="truncate text-sm font-bold">
+                    {f.fullName || 'Member'} <span className="font-semibold text-muted">· {f.stateCode}</span>
+                  </p>
+                  <p className="truncate text-xs text-muted">
+                    {f.groupName ?? 'No group'}
+                    {f.role === 'exco' ? ' · exco' : ''}
+                    {f.at ? ` · ${new Date(f.at).toLocaleString('en-NG', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}` : ''}
+                  </p>
+                </div>
+                <Pill tone={f.status === 'new' ? 'warn' : f.status === 'done' ? 'green' : 'muted'}>{f.status === 'new' ? 'New' : f.status === 'done' ? 'Done' : 'Seen'}</Pill>
+              </div>
+              <p className="whitespace-pre-wrap break-words rounded-2xl bg-paper p-3 text-sm">{f.message}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                {f.contactOk && f.phone && (
+                  <a
+                    href={`https://wa.me/234${f.phone.replace(/\D/g, '').replace(/^(234|0)/, '')}?text=${encodeURIComponent(`Hello ${f.fullName.split(' ')[0]}, this is the CDS Pass team. Thank you for your feedback.`)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex h-9 items-center rounded-xl bg-green-light px-3 text-xs font-bold text-green"
+                  >
+                    WhatsApp {f.phone}
+                  </a>
+                )}
+                {f.emailed && <span className="text-[11px] text-muted">📧 emailed</span>}
+                {canEdit && (
+                  <span className="ml-auto flex gap-2">
+                    {f.status === 'new' && (
+                      <button onClick={() => setStatus(f.id, 'seen')} className="h-9 rounded-xl bg-paper px-3 text-xs font-bold">
+                        Mark seen
+                      </button>
+                    )}
+                    <button onClick={() => setStatus(f.id, f.status === 'done' ? 'seen' : 'done')} className="h-9 rounded-xl bg-green px-3 text-xs font-bold text-white">
+                      {f.status === 'done' ? 'Reopen' : 'Done ✓'}
+                    </button>
+                  </span>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 /** Controls tab: spotlight, switches, tight security, banner, maintenance. */
 function Controls({ config, canEdit, onSaved }: { config: AdminConfig; canEdit: boolean; onSaved: () => void }) {
   const [banner, setBanner] = useState(config.banner ?? '');
@@ -567,6 +823,7 @@ function Controls({ config, canEdit, onSaved }: { config: AdminConfig; canEdit: 
     <div className="space-y-4">
       {!canEdit && <p className="rounded-2xl bg-gold-bg px-4 py-3 text-sm text-gold-text">You have view-only access.</p>}
       <SpotlightCard canEdit={canEdit} />
+      <AdminsCard canEdit={canEdit} />
       <div className="card space-y-3">
         <p className="font-bold">Switches</p>
         <Checkbox
@@ -914,6 +1171,7 @@ export default function Admin() {
     { id: 'groups', label: 'Groups' },
     { id: 'controls', label: 'Controls' },
     { id: 'message', label: 'Message' },
+    { id: 'feedback', label: 'Feedback' },
     ...(config?.role === 'owner' ? [{ id: 'team' as Tab, label: 'Team' }] : []),
   ];
 
@@ -961,6 +1219,8 @@ export default function Admin() {
           <Controls key={JSON.stringify(config)} config={config} canEdit={canEdit} onSaved={() => load()} />
         ) : tab === 'message' ? (
           <Broadcast data={data} canEdit={canEdit} />
+        ) : tab === 'feedback' ? (
+          <FeedbackInbox canEdit={canEdit} />
         ) : (
           <Team config={config} onSaved={() => load()} />
         )}

@@ -93,7 +93,23 @@ export const api = {
   joinAnotherGroup: callable<{ joinCode: string }, { ok: true; gid: string; groupName: string; status: string; role: string }>('joinAnotherGroup'),
   switchGroup: callable<{ gid: string }, { ok: true; gid: string; groupName: string; role: string; status: string }>('switchGroup'),
   leaveGroup: callable<{ gid: string }, { ok: true }>('leaveGroup'),
-  updateMyProfile: callable<{ phone?: string; photoURL?: string }, { ok: true }>('updateMyProfile'),
+  updateMyProfile: callable<
+    { phone?: string; photoURL?: string; fullName?: string; stateCode?: string },
+    { ok: true; stateCodeChanged?: boolean }
+  >('updateMyProfile'),
+
+  // feedback
+  sendFeedback: callable<{ kind: FeedbackKind; message: string; contactOk: boolean; page?: string; appVersion?: string }, { ok: true }>('sendFeedback'),
+  adminFeedback: callable<Record<string, never>, { emailOn: boolean; items: FeedbackItem[] }>('adminFeedback'),
+  adminSetFeedbackStatus: callable<{ id: string; status: FeedbackItem['status'] }, { ok: true }>('adminSetFeedbackStatus'),
+
+  // meet the admins
+  platformAdmins: callable<Record<string, never>, AdminsPublic>('platformAdmins'),
+  adminAdminsCard: callable<Record<string, never>, { on: boolean; people: AdminCardPerson[] }>('adminAdminsCard'),
+  adminSetAdminsCard: callable<
+    { on: boolean; people: { stateCode: string; show: boolean; role: string; line: string }[] },
+    { ok: true }
+  >('adminSetAdminsCard'),
   groupStats: callable<{ refresh?: boolean }, GroupStats>('groupStats'),
   testNotification: callable<Record<string, never>, { sent: number; registered: number; members: number }>('testNotification'),
   tableCheck: callable<Who, TableCheckResponse>('tableCheck'),
@@ -263,4 +279,34 @@ export interface AdminMemberRow {
   otherGroups: number;
   joinedAt: number | null;
   approvedAt: number | null;
+}
+
+export type FeedbackKind = 'idea' | 'problem' | 'praise' | 'other';
+export interface FeedbackItem {
+  id: string;
+  kind: FeedbackKind;
+  message: string;
+  fullName: string;
+  stateCode: string;
+  phone: string | null;
+  contactOk: boolean;
+  groupName: string | null;
+  role: string | null;
+  page: string;
+  status: 'new' | 'seen' | 'done';
+  emailed: boolean;
+  at: number | null;
+}
+
+export type AdminsPublic = { on: false } | { on: true; people: { name: string; photoURL: string | null; role: string; line: string }[] };
+export interface AdminCardPerson {
+  stateCode: string;
+  platformRole: PlatformRole;
+  name: string;
+  photoURL: string | null;
+  hasAccount: boolean;
+  show: boolean;
+  role: string;
+  line: string;
+  order: number;
 }

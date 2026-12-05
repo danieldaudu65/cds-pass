@@ -232,3 +232,16 @@ only works for a few test accounts, so a failed "Checking account…" there is P
 - **iPhone notifications** only work after "Add to Home Screen". The live screen still updates for everyone.
 - **NYSC has no public way to verify a state code**, so every new member is approved by an exco who checks their ID card.
 - **Forgot PIN**: an exco resets it (Members → member → Reset PIN) after checking the ID card.
+
+## Feedback emails (optional)
+
+Members send feedback from **Profile → Send feedback**. It is always saved in **Admin → Feedback**.
+To also get each message by email, set these on the server (Cloud Run → Edit & deploy new revision → Variables & secrets):
+
+| Variable | What to put |
+|---|---|
+| `SMTP_USER` | The Gmail address that sends the emails |
+| `SMTP_PASS` | A Gmail **App password** (Google Account → Security → 2-Step Verification → App passwords), not your normal password |
+| `FEEDBACK_EMAIL` | Where feedback goes (optional, defaults to `SMTP_USER`) |
+
+If `SMTP_USER` or `SMTP_PASS` is missing, emails are skipped quietly. Nothing breaks.

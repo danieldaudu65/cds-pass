@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { useState } from 'react';
 import { Avatar } from '../components/Avatar';
@@ -151,7 +152,10 @@ export default function Pending() {
           <MyGroups onlyIfSeveral />
         </div>
 
-        <div className="mt-auto w-full pt-8">
+        <div className="mt-auto w-full space-y-3 pt-8">
+          <Link to="/feedback" className="block text-center text-sm font-bold text-white/85 underline">
+            Having a problem? Tell the CDS Pass admins
+          </Link>
           <Button variant="light" onClick={logout}>
             Log out
           </Button>

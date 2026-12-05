@@ -12,6 +12,9 @@ import { normalizePhone } from '../../lib/rules';
 import { toast } from '../../lib/toast';
 import { uploadAvatar } from '../../lib/upload';
 import { Spotlight } from '../../components/Spotlight';
+import { MeetAdmins } from '../../components/MeetAdmins';
+import { Link } from 'react-router-dom';
+import { normalizeStateCode } from '../../lib/rules';
 
 export default function Profile() {
   const me = useMe();
@@ -20,6 +23,8 @@ export default function Profile() {
   const [push, setPush] = useState<PushState>('default');
   const [photo, setPhoto] = useState<Blob | null>(null);
   const [phone, setPhone] = useState(me.phone);
+  const [fullName, setFullName] = useState(me.fullName);
+  const [stateCode, setStateCode] = useState(me.stateCode);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
 
@@ -45,14 +50,30 @@ export default function Profile() {
     setError('');
     const p = normalizePhone(phone);
     if (!p) return setError('Enter a valid Nigerian phone number.');
+    const name = fullName.trim().replace(/\s+/g, ' ');
+    if (name.length < 3) return setError('Enter your full name as it is on your NYSC ID card.');
+    const sc = normalizeStateCode(stateCode);
+    if (!sc) return setError('Enter a valid state code, e.g. LA/26B/1142.');
+    const codeChanged = sc !== me.stateCode;
+    if (
+      codeChanged &&
+      !confirm(
+        `Change your state code to ${sc}?\n\nFrom now on you will log in with ${sc}. Your main exco will be told, and it must match your NYSC ID card.`,
+      )
+    )
+      return;
     setBusy('save');
     try {
-      // Saved through the server so every CDS group you're in shows the new phone/photo.
-      const patch: { phone: string; photoURL?: string } = { phone: p };
+      // Saved through the server so every CDS group you're in shows the new details.
+      const patch: { phone: string; photoURL?: string; fullName?: string; stateCode?: string } = { phone: p };
+      if (name !== me.fullName) patch.fullName = name;
+      if (codeChanged) patch.stateCode = sc;
       if (photo) patch.photoURL = await uploadAvatar(me.uid, photo);
-      await api.updateMyProfile(patch);
+      const r = await api.updateMyProfile(patch);
       setPhoto(null);
-      toast('Profile saved', 'success');
+      setStateCode(sc);
+      setFullName(name);
+      toast('Profile saved', 'success', r.stateCodeChanged ? `Next time, log in with ${sc}.` : undefined);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -79,8 +100,18 @@ export default function Profile() {
             </div>
             <Pill>{me.role === 'exco' ? 'Exco' : 'Member'}</Pill>
           </div>
+          <Field label="Full name" value={fullName} maxLength={80} autoComplete="name" onChange={(e) => setFullName(e.target.value)} />
+          <Field
+            label="State code"
+            value={stateCode}
+            maxLength={14}
+            autoCapitalize="characters"
+            onChange={(e) => setStateCode(e.target.value.toUpperCase())}
+          />
           <Field label="Phone number" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} />
-          <p className="text-xs text-muted">To change your name or state code, ask an exco. They must match your NYSC ID card.</p>
+          <p className="text-xs text-muted">
+            Your name and state code must match your NYSC ID card. Your state code is also your login, so if you change it, log in with the new one. Your main exco is told about the change.
+          </p>
           <Button loading={busy === 'save'} onClick={save}>
             Save changes
           </Button>
@@ -119,7 +150,19 @@ export default function Profile() {
           <ThemeToggle />
         </div>
 
-        <Spotlight />
+        <Link to="/feedback" className="card flex items-center gap-3 !p-4">
+          <span className="grid h-11 w-11 place-items-center rounded-xl bg-gold-bg text-xl">💬</span>
+          <div className="flex-1">
+            <p className="font-bold">Send feedback</p>
+            <p className="text-xs text-muted">An idea, a problem or something you love? Tell the CDS Pass admins.</p>
+          </div>
+          <span className="text-green">→</span>
+        </Link>
+
+        <div className="space-y-2">
+          <Spotlight />
+          <MeetAdmins />
+        </div>
 
         <ErrorBox>{error}</ErrorBox>
 

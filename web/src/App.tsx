@@ -34,6 +34,8 @@ import Members from './pages/exco/Members';
 import PrintCards from './pages/exco/PrintCards';
 import Settings from './pages/exco/Settings';
 import Table from './pages/exco/Table';
+import Feedback from './pages/Feedback';
+import Gallery from './pages/exco/Gallery';
 
 function Splash() {
   return (
@@ -167,6 +169,7 @@ export default function App() {
     routes = (
       <Routes>
         <Route path="/pending" element={<Pending />} />
+        <Route path="/feedback" element={<Feedback />} />
         <Route path="*" element={<Navigate to="/pending" replace />} />
       </Routes>
     );
@@ -186,6 +189,7 @@ export default function App() {
           <Route path="/tag" element={<MyTag />} />
           <Route path="/dues" element={<Dues />} />
           <Route path="/profile" element={<Profile />} />
+          <Route path="/feedback" element={<Feedback />} />
         </Route>
         <Route path="/exco" element={<ExcoLayout />}>
           <Route index element={<Dashboard />} />
@@ -200,6 +204,7 @@ export default function App() {
           <Route path="messages" element={<Messages />} />
           <Route path="passed" element={<MarkPassed />} />
           <Route path="security" element={<Security />} />
+          <Route path="gallery" element={<Gallery />} />
         </Route>
         <Route path="/exco/cards" element={profile?.role === 'exco' ? <PrintCards /> : <Navigate to="/home" replace />} />
         <Route

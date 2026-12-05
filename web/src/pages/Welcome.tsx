@@ -4,6 +4,7 @@ import { Navigate, useNavigate } from 'react-router-dom';
 import { loadDraft } from '../lib/signupDraft';
 import { Button } from '../components/ui';
 import { Spotlight } from '../components/Spotlight';
+import { MeetAdmins } from '../components/MeetAdmins';
 import { canUse3D } from '../lib/device';
 
 const Hero3D = lazy(() => import('../components/Hero3D'));
@@ -92,7 +93,10 @@ export default function Welcome() {
         </ul>
 
         <div className="mt-auto space-y-3 pt-8 lg:mt-10 lg:max-w-sm">
-          <Spotlight className="mb-2" cta={{ label: 'Get started', onClick: () => nav('/signup') }} />
+          <div className="mb-2 space-y-2">
+            <Spotlight cta={{ label: 'Get started', onClick: () => nav('/signup') }} />
+            <MeetAdmins cta={{ label: 'Get started', onClick: () => nav('/signup') }} />
+          </div>
           <Button variant="gold" onClick={() => nav('/signup')}>
             Get started
           </Button>
