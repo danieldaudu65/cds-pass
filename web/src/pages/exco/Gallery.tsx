@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Avatar } from '../../components/Avatar';
 import { Button, Checkbox, Page, TopBar } from '../../components/ui';
 import { useMe } from '../../hooks/useAuth';
@@ -27,10 +27,11 @@ export default function Gallery() {
 
   const [cols, setCols] = useState<3 | 4 | 5>(4);
   const [batch, setBatch] = useState('all');
+  const [who, setWho] = useState<'all' | 'exco' | 'member'>('all');
   const [showCode, setShowCode] = useState(true);
   const [withoutPhoto, setWithoutPhoto] = useState(false);
   const [title, setTitle] = useState('');
-  const [loaded, setLoaded] = useState(0);
+  const [preparing, setPreparing] = useState(false);
 
   const approved = useMemo(() => (members ?? []).filter((m) => m.status === 'approved'), [members]);
   const batches = useMemo(() => [...new Set(approved.map((m) => batchOf(m.stateCode)).filter(Boolean))].sort(), [approved]);
@@ -38,22 +39,42 @@ export default function Gallery() {
     () =>
       approved
         .filter((m) => batch === 'all' || batchOf(m.stateCode) === batch)
+        .filter((m) => who === 'all' || (who === 'exco' ? m.role === 'exco' : m.role !== 'exco'))
         .filter((m) => withoutPhoto || m.photoURL)
-        .sort((a, b) => a.fullName.localeCompare(b.fullName)),
-    [approved, batch, withoutPhoto],
+        // Excos first, then everyone by name.
+        .sort((a, b) => Number(b.role === 'exco') - Number(a.role === 'exco') || a.fullName.localeCompare(b.fullName)),
+    [approved, batch, who, withoutPhoto],
   );
   const photos = people.filter((p) => p.photoURL).length;
-  const noPhoto = approved.filter((m) => (batch === 'all' || batchOf(m.stateCode) === batch) && !m.photoURL).length;
-  const heading = title.trim() || `${group?.name ?? 'CDS'} · Corps members${batch === 'all' ? '' : ` · Batch ${batch}`}`;
+  const noPhoto = approved.filter(
+    (m) => (batch === 'all' || batchOf(m.stateCode) === batch) && (who === 'all' || (who === 'exco' ? m.role === 'exco' : m.role !== 'exco')) && !m.photoURL,
+  ).length;
+  const excoCount = approved.filter((m) => m.role === 'exco').length;
+  const heading =
+    title.trim() ||
+    `${group?.name ?? 'CDS'} · ${who === 'exco' ? 'Excos' : who === 'member' ? 'Members' : 'Corps members'}${batch === 'all' ? '' : ` · Batch ${batch}`}`;
 
-  useEffect(() => setLoaded(0), [people]);
-
-  function savePdf() {
+  /** Waits until every photo on the page has finished (or failed), at most 20 seconds, then opens Print. */
+  async function savePdf() {
     if (!people.length) return;
-    if (loaded < photos) {
-      toast('Photos still loading', 'info', `${loaded} of ${photos} ready. Try again in a moment.`);
-      return;
-    }
+    setPreparing(true);
+    const imgs = Array.from(document.querySelectorAll<HTMLImageElement>('#cds-gallery img'));
+    await Promise.race([
+      Promise.all(
+        imgs.map((img) =>
+          img.complete
+            ? Promise.resolve()
+            : new Promise<void>((done) => {
+                img.addEventListener('load', () => done(), { once: true });
+                img.addEventListener('error', () => done(), { once: true });
+              }),
+        ),
+      ),
+      new Promise((r) => setTimeout(r, 20_000)),
+    ]);
+    setPreparing(false);
+    const broken = imgs.filter((i) => !i.naturalWidth).length;
+    if (broken) toast(`${broken} photo${broken === 1 ? '' : 's'} could not load`, 'info', 'They will show as blank squares.');
     toast('Choose “Save as PDF”', 'info', 'In the print screen, set the printer to “Save as PDF”.');
     setTimeout(() => window.print(), 300);
   }
@@ -77,6 +98,27 @@ export default function Gallery() {
       <TopBar title="Photo gallery" back="/exco/members" sub="Save as PDF" />
       <Page className="space-y-4">
         <div className="card space-y-4 print:hidden">
+          <div>
+            <p className="mb-2 text-xs font-bold text-muted">Who</p>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  ['all', `Everyone (${approved.length})`],
+                  ['exco', `Excos only (${excoCount})`],
+                  ['member', `Members only (${approved.length - excoCount})`],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setWho(id)}
+                  className={`h-11 rounded-xl px-1 text-xs font-extrabold ${who === id ? 'bg-gold text-[#3d2e00]' : 'bg-paper text-ink'}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
           <div>
             <p className="mb-2 text-xs font-bold text-muted">Per row</p>
             <div className="grid grid-cols-3 gap-2">
@@ -119,11 +161,11 @@ export default function Gallery() {
           <Checkbox checked={withoutPhoto} onChange={setWithoutPhoto} className="text-sm font-semibold">
             Include people without a photo ({noPhoto})
           </Checkbox>
-          <Button variant="gold" disabled={!people.length} onClick={savePdf}>
+          <Button variant="gold" disabled={!people.length} loading={preparing} onClick={savePdf}>
             ⬇ Save as PDF ({people.length})
           </Button>
           <p className="text-xs text-muted">
-            {loaded < photos ? `Loading photos… ${loaded}/${photos}. ` : ''}On the print screen pick “Save as PDF”. On iPhone, tap Share → Print, then pinch out the preview to save.
+            {photos} photo{photos === 1 ? '' : 's'}. On the print screen pick “Save as PDF”. On iPhone, tap Share → Print, then pinch out the preview to save.
           </p>
         </div>
 
@@ -156,9 +198,14 @@ export default function Gallery() {
                         <img
                           src={src}
                           alt={p.fullName}
+                          loading="eager"
+                          decoding="async"
                           className="h-full w-full object-cover"
-                          onLoad={() => setLoaded((n) => n + 1)}
-                          onError={() => setLoaded((n) => n + 1)}
+                          onError={(e) => {
+                            // The small face-crop failed: try the original photo once.
+                            const img = e.currentTarget;
+                            if (p.photoURL && img.src !== p.photoURL) img.src = p.photoURL;
+                          }}
                         />
                       ) : (
                         <div className="grid h-full w-full place-items-center">
@@ -168,6 +215,9 @@ export default function Gallery() {
                     </div>
                     <p className={`mt-1.5 font-bold leading-tight ${cols === 5 ? 'text-[10px]' : cols === 4 ? 'text-[11px]' : 'text-xs'}`}>{p.fullName}</p>
                     {showCode && <p className="text-[9px] font-semibold text-[#5b6b62]">{p.stateCode}</p>}
+                    {who === 'all' && p.role === 'exco' && (
+                      <span className="mt-0.5 rounded-full bg-[#f3e7c1] px-1.5 text-[8px] font-extrabold uppercase tracking-wide text-[#6b5200]">Exco</span>
+                    )}
                   </div>
                 );
               })}

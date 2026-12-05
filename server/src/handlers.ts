@@ -2528,6 +2528,7 @@ export const adminSetTeamMember = onCall(async (req: CallableRequest) => {
   if (role !== 'admin' && role !== 'viewer' && role !== null) throw fail('invalid-argument', 'Choose Admin or Viewer.');
   await platformRef().set({ team: { [sc]: role === null ? FieldValue.delete() : role } }, { merge: true });
   configCache = null;
+  adminsCardCache = null;
   console.log(`[platform] ${me.stateCode} set team ${sc} = ${role}`);
   return { ok: true };
 });
@@ -2796,16 +2797,32 @@ const adminsCardRef = () => db.doc('platform/admins');
 let adminsCardCache: { at: number; value: unknown } | null = null;
 
 /** Owner first, then the team, each with their account (if they have signed up). */
-async function adminTeamAccounts() {
+async function adminTeamAccounts(fresh = false) {
   const owner = normalizeStateCode(process.env.PLATFORM_ADMIN_STATE_CODE);
-  const team = (await platformConfig()).team ?? {};
-  const codes = [...(owner ? [owner] : []), ...Object.keys(team).filter((c) => c !== owner)];
-  const snaps = await Promise.all(codes.map((sc) => db.collection('users').where('stateCode', '==', sc).limit(1).get()));
+  const team = (await platformConfig(fresh)).team ?? {};
+  // Team keys are saved as typed; normalise them so "la/26b/1234" and "LA/26B/1234" are the same person.
+  const codes = [...new Set([...(owner ? [owner] : []), ...Object.keys(team).map((c) => normalizeStateCode(c) ?? c)])];
+  const roleOf = (sc: string) =>
+    (sc === owner ? 'owner' : (team[sc] ?? Object.entries(team).find(([k]) => normalizeStateCode(k) === sc)?.[1] ?? 'viewer')) as PlatformRole;
+  // Find each account by its login (state code → email), the same way sign-in does; fall back to the profile field.
+  const found = await Promise.all(
+    codes.map(async (sc) => {
+      try {
+        const authUser = await auth.getUserByEmail(stateCodeToEmail(sc));
+        const snap = await userRef(authUser.uid).get();
+        if (snap.exists) return snap.data();
+      } catch {
+        /* no login with that state code */
+      }
+      const q = await db.collection('users').where('stateCode', '==', sc).limit(1).get();
+      return q.docs[0]?.data();
+    }),
+  );
   return codes.map((sc, i) => {
-    const u = snaps[i].docs[0]?.data();
+    const u = found[i];
     return {
       stateCode: sc,
-      platformRole: (sc === owner ? 'owner' : team[sc]) as PlatformRole,
+      platformRole: roleOf(sc),
       name: u ? String(u.fullName ?? '') : '',
       photoURL: (u?.photoURL as string) ?? null,
       hasAccount: !!u,
@@ -2837,7 +2854,7 @@ export const adminAdminsCard = onCall(async (req: CallableRequest) => {
   await platformMember(req, 'viewer');
   const cfg = ((await adminsCardRef().get()).data() ?? {}) as { on?: boolean; people?: AdminCardPerson[] };
   const saved = new Map((cfg.people ?? []).map((p) => [p.stateCode, p]));
-  const people = (await adminTeamAccounts())
+  const people = (await adminTeamAccounts(true))
     .map((a, i) => {
       const s = saved.get(a.stateCode);
       return {
@@ -2856,7 +2873,7 @@ export const adminAdminsCard = onCall(async (req: CallableRequest) => {
 export const adminSetAdminsCard = onCall(async (req: CallableRequest) => {
   const me = await platformMember(req, 'admin');
   const d = req.data ?? {};
-  const known = new Set((await adminTeamAccounts()).map((a) => a.stateCode));
+  const known = new Set((await adminTeamAccounts(true)).map((a) => a.stateCode));
   const list = Array.isArray(d.people) ? (d.people as Record<string, unknown>[]) : [];
   const clip = (v: unknown, label: string, max: number) => {
     const t = typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : '';
